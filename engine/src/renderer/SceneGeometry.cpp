@@ -136,43 +136,73 @@ bool AppendSubmittedMeshlets(
 
 } // namespace
 
+namespace
+{
+// Clip-space half-spaces of one view, expressed in world space. Extracting them once
+// per pass avoids a full matrix product for every instance.
+struct ClipPlanes
+{
+    float plane[6][4]{};
+
+    explicit ClipPlanes(const math::Mat4& m) noexcept
+    {
+        // D3D clip volume: -w<=x<=w, -w<=y<=w, 0<=z<=w.
+        for (int column = 0; column < 4; ++column)
+        {
+            const float x = m.At(0, column), y = m.At(1, column);
+            const float z = m.At(2, column), w = m.At(3, column);
+            plane[0][column] = w + x;
+            plane[1][column] = w - x;
+            plane[2][column] = w + y;
+            plane[3][column] = w - y;
+            plane[4][column] = z;
+            plane[5][column] = w - z;
+        }
+    }
+};
+
+bool IsDrawInside(const SubmittedDrawRange& draw, const ClipPlanes& clip) noexcept
+{
+    const math::Mat4& world = draw.world;
+    const float local[3] = {
+        (draw.localBoundsMin.x + draw.localBoundsMax.x) * 0.5F,
+        (draw.localBoundsMin.y + draw.localBoundsMax.y) * 0.5F,
+        (draw.localBoundsMin.z + draw.localBoundsMax.z) * 0.5F};
+    const float extent[3] = {
+        (draw.localBoundsMax.x - draw.localBoundsMin.x) * 0.5F,
+        (draw.localBoundsMax.y - draw.localBoundsMin.y) * 0.5F,
+        (draw.localBoundsMax.z - draw.localBoundsMin.z) * 0.5F};
+
+    // World-space center and half-axes of the oriented bounding box.
+    float center[3];
+    float axis[3][3];
+    for (int row = 0; row < 3; ++row)
+    {
+        center[row] = world.At(row, 0) * local[0] + world.At(row, 1) * local[1] +
+            world.At(row, 2) * local[2] + world.At(row, 3);
+        for (int column = 0; column < 3; ++column)
+            axis[column][row] = world.At(row, column) * extent[column];
+    }
+
+    for (const auto& p : clip.plane)
+    {
+        const float distance = p[0] * center[0] + p[1] * center[1] + p[2] * center[2] + p[3];
+        const float radius =
+            std::abs(p[0] * axis[0][0] + p[1] * axis[0][1] + p[2] * axis[0][2]) +
+            std::abs(p[0] * axis[1][0] + p[1] * axis[1][1] + p[2] * axis[1][2]) +
+            std::abs(p[0] * axis[2][0] + p[1] * axis[2][1] + p[2] * axis[2][2]);
+        // A non-finite sum compares false, so a degenerate bound stays visible.
+        if (distance + radius < 0.0F)
+            return false;
+    }
+    return true;
+}
+} // namespace
+
 bool IsSubmittedDrawVisible(
     const SubmittedDrawRange& draw, const math::Mat4& viewProjection) noexcept
 {
-    // Transform the local AABB into clip space as a center plus three half-axis
-    // vectors. Testing its support radius against each clip plane avoids the
-    // previous eight corner transforms and six per-corner rejection reductions.
-    const math::Mat4 clip = viewProjection * draw.world;
-    const float centerX = (draw.localBoundsMin.x + draw.localBoundsMax.x) * 0.5F;
-    const float centerY = (draw.localBoundsMin.y + draw.localBoundsMax.y) * 0.5F;
-    const float centerZ = (draw.localBoundsMin.z + draw.localBoundsMax.z) * 0.5F;
-    const float extentX = (draw.localBoundsMax.x - draw.localBoundsMin.x) * 0.5F;
-    const float extentY = (draw.localBoundsMax.y - draw.localBoundsMin.y) * 0.5F;
-    const float extentZ = (draw.localBoundsMax.z - draw.localBoundsMin.z) * 0.5F;
-
-    const math::Vec4 center = clip.Transform({centerX, centerY, centerZ, 1.0F});
-    if (!std::isfinite(center.x) || !std::isfinite(center.y) ||
-        !std::isfinite(center.z) || !std::isfinite(center.w) ||
-        !std::isfinite(extentX) || !std::isfinite(extentY) || !std::isfinite(extentZ))
-        return true;
-
-    const auto rejectPlane = [&](const float a, const float b, const float c, const float d) noexcept
-    {
-        const float value = a * center.x + b * center.y + c * center.z + d * center.w;
-        const float radius =
-            std::abs(a * clip.At(0, 0) + b * clip.At(1, 0) + c * clip.At(2, 0) + d * clip.At(3, 0)) * extentX +
-            std::abs(a * clip.At(0, 1) + b * clip.At(1, 1) + c * clip.At(2, 1) + d * clip.At(3, 1)) * extentY +
-            std::abs(a * clip.At(0, 2) + b * clip.At(1, 2) + c * clip.At(2, 2) + d * clip.At(3, 2)) * extentZ;
-        return std::isfinite(value) && std::isfinite(radius) && value + radius < 0.0F;
-    };
-
-    // D3D clip volume: -w<=x<=w, -w<=y<=w, 0<=z<=w.
-    return !(rejectPlane(1.0F, 0.0F, 0.0F, 1.0F) ||
-        rejectPlane(-1.0F, 0.0F, 0.0F, 1.0F) ||
-        rejectPlane(0.0F, 1.0F, 0.0F, 1.0F) ||
-        rejectPlane(0.0F, -1.0F, 0.0F, 1.0F) ||
-        rejectPlane(0.0F, 0.0F, 1.0F, 0.0F) ||
-        rejectPlane(0.0F, 0.0F, -1.0F, 1.0F));
+    return IsDrawInside(draw, ClipPlanes(viewProjection));
 }
 
 bool BuildSubmittedInstanceStreams(
@@ -199,6 +229,9 @@ bool BuildSubmittedInstanceStreams(
     if (includeSceneInstances)
         output.sceneBatches.reserve(geometry.batches.size());
 
+    const ClipPlanes shadowClip(shadowViewProjection);
+    const ClipPlanes sceneClip(sceneViewProjection);
+
     // The GPU buffer stores the complete shadow stream before the scene stream.
     // Finish the shadow stream before calculating any scene batch's absolute offset.
     for (std::size_t batchIndex = 0; batchIndex < geometry.batches.size(); ++batchIndex) {
@@ -214,7 +247,7 @@ bool BuildSubmittedInstanceStreams(
                 return false;
             }
             const SubmittedDrawRange& draw = geometry.draws[drawIndex];
-            if (IsSubmittedDrawVisible(draw, shadowViewProjection))
+            if (IsDrawInside(draw, shadowClip))
                 output.shadowTransforms.push_back(draw.world);
         }
         const std::size_t instanceCount = output.shadowTransforms.size() - firstInstance;
@@ -251,7 +284,7 @@ bool BuildSubmittedInstanceStreams(
                     return false;
                 }
                 const SubmittedDrawRange& draw = geometry.draws[drawIndex];
-                if (IsSubmittedDrawVisible(draw, sceneViewProjection))
+                if (IsDrawInside(draw, sceneClip))
                     output.sceneTransforms.push_back(draw.world);
             }
             const std::size_t instanceCount = output.sceneTransforms.size() - firstSceneInstance;
@@ -562,6 +595,7 @@ bool BuildSubmittedSceneGeometry(
         cache.geometryKey.clear();
         cache.geometryTemplates.clear();
         cache.materialTextureKeys.clear();
+        cache.drawBatch.clear();
         cache.resourceRevision = frame.resourceRevision;
     }
 
@@ -607,16 +641,25 @@ bool BuildSubmittedSceneGeometry(
         return true;
     }
 
-    std::vector<GeometryKey> drawKey;
-    drawKey.reserve(frame.draws.size());
-    for (const DrawItem& draw : frame.draws)
+    // Visibility and LOD changes usually touch a small share of the draw list. Slots
+    // whose mesh/material pair is unchanged keep their expanded draw range, so only
+    // changed slots pay for copying a material description.
+    const std::size_t reusableCount =
+        cache.geometry.draws.size() == cache.drawKey.size() &&
+        cache.drawBatch.size() == cache.drawKey.size()
+            ? std::min(cache.drawKey.size(), frame.draws.size()) : 0U;
+    std::vector<std::size_t> changed;
+    for (std::size_t index = 0; index < frame.draws.size(); ++index)
     {
+        const DrawItem& draw = frame.draws[index];
         if (!IsValidSubmittedWorldTransform(draw.world))
         {
             error = "Submitted instance has a singular, non-finite, or non-affine world transform.";
             return false;
         }
-        drawKey.emplace_back(draw.mesh.get(), draw.material.get());
+        if (index >= reusableCount || cache.drawKey[index].first != draw.mesh.get() ||
+            cache.drawKey[index].second != draw.material.get())
+            changed.push_back(index);
     }
 
     const std::size_t pendingReserve = std::min<std::size_t>(frame.draws.size(), 128U);
@@ -635,8 +678,9 @@ bool BuildSubmittedSceneGeometry(
     std::unordered_map<GeometryKey, std::size_t, GeometryKeyHash> pendingIndexByKey;
     pendingIndexByKey.reserve(pendingReserve);
 
-    for (const DrawItem& draw : frame.draws)
+    for (const std::size_t changedIndex : changed)
     {
+        const DrawItem& draw = frame.draws[changedIndex];
         const GeometryKey key{draw.mesh.get(), draw.material.get()};
         if (geometryIndexByKey.contains(key) || pendingIndexByKey.contains(key))
             continue;
@@ -789,30 +833,37 @@ bool BuildSubmittedSceneGeometry(
         geometryIndexByKey.emplace(pending.key, batchIndex);
     }
 
-    for (SubmittedSceneBatch& batch : cache.geometry.batches)
-        batch.drawIndices.clear();
-    cache.geometry.draws.clear();
-    cache.geometry.draws.reserve(frame.draws.size());
-
-    for (std::size_t index = 0; index < frame.draws.size(); ++index)
+    cache.drawKey.resize(frame.draws.size());
+    cache.drawBatch.resize(frame.draws.size());
+    cache.geometry.draws.resize(frame.draws.size());
+    for (const std::size_t index : changed)
     {
         const DrawItem& draw = frame.draws[index];
         const GeometryKey key{draw.mesh.get(), draw.material.get()};
         const auto geometry = geometryIndexByKey.find(key);
         if (geometry == geometryIndexByKey.end())
         {
+            // Force a full re-expansion next frame instead of keeping a partial list.
+            cache.drawKey.clear();
+            cache.drawBatch.clear();
+            cache.geometry.draws.clear();
             error = "Submitted scene cache lost a mesh/material geometry entry.";
             return false;
         }
-        const std::uint32_t batchIndex = geometry->second;
-        SubmittedDrawRange range = cache.geometryTemplates[batchIndex];
-        range.world = draw.world;
-        const std::uint32_t drawIndex = static_cast<std::uint32_t>(cache.geometry.draws.size());
-        cache.geometry.draws.push_back(std::move(range));
-        cache.geometry.batches[batchIndex].drawIndices.push_back(drawIndex);
+        cache.drawKey[index] = key;
+        cache.drawBatch[index] = geometry->second;
+        cache.geometry.draws[index] = cache.geometryTemplates[geometry->second];
     }
 
-    cache.drawKey = std::move(drawKey);
+    for (SubmittedSceneBatch& batch : cache.geometry.batches)
+        batch.drawIndices.clear();
+    for (std::size_t index = 0; index < frame.draws.size(); ++index)
+    {
+        cache.geometry.draws[index].world = frame.draws[index].world;
+        cache.geometry.batches[cache.drawBatch[index]].drawIndices.push_back(
+            static_cast<std::uint32_t>(index));
+    }
+
     if (resourceGenerationChanged || !pendingGeometry.empty())
     {
         ++cache.revision;

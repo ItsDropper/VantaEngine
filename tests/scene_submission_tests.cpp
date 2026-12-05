@@ -4,8 +4,9 @@
 #include "vanta/renderer/MeshletHierarchy.hpp"
 #include "vanta/renderer/EnvironmentLighting.hpp"
 
-#include <cstdlib>
 #include <cmath>
+#include <random>
+#include <cstdlib>
 #include <filesystem>
 #include <cstdint>
 #include <limits>
@@ -40,6 +41,111 @@ MeshDescription Triangle()
     mesh.indices = {0U, 1U, 2U};
     return mesh;
 }
+}
+
+// The original clip-space formulation of the visibility test, kept as a reference.
+bool ReferenceDrawVisible(const SubmittedDrawRange& draw, const vanta::math::Mat4& viewProjection)
+{
+    const vanta::math::Mat4 clip = viewProjection * draw.world;
+    const vanta::math::Vec3 c{(draw.localBoundsMin.x + draw.localBoundsMax.x) * 0.5F,
+        (draw.localBoundsMin.y + draw.localBoundsMax.y) * 0.5F,
+        (draw.localBoundsMin.z + draw.localBoundsMax.z) * 0.5F};
+    const float e[3] = {(draw.localBoundsMax.x - draw.localBoundsMin.x) * 0.5F,
+        (draw.localBoundsMax.y - draw.localBoundsMin.y) * 0.5F,
+        (draw.localBoundsMax.z - draw.localBoundsMin.z) * 0.5F};
+    const auto center = clip.Transform({c.x, c.y, c.z, 1.0F});
+    const float planes[6][4] = {{1, 0, 0, 1}, {-1, 0, 0, 1}, {0, 1, 0, 1},
+        {0, -1, 0, 1}, {0, 0, 1, 0}, {0, 0, -1, 1}};
+    for (const auto& p : planes)
+    {
+        float reach = p[0] * center.x + p[1] * center.y + p[2] * center.z + p[3] * center.w;
+        for (int axis = 0; axis < 3; ++axis)
+            reach += std::abs(p[0] * clip.At(0, axis) + p[1] * clip.At(1, axis) +
+                p[2] * clip.At(2, axis) + p[3] * clip.At(3, axis)) * e[axis];
+        if (reach < 0.0F)
+            return false;
+    }
+    return true;
+}
+
+void CheckVisibilityAgainstReference()
+{
+    std::mt19937 random(11U);
+    std::uniform_real_distribution<float> unit(-1.0F, 1.0F);
+    std::size_t visible = 0U, hidden = 0U;
+    for (int sample = 0; sample < 4000; ++sample)
+    {
+        SubmittedDrawRange draw;
+        draw.localBoundsMin = {-1.0F, -0.5F, -2.0F};
+        draw.localBoundsMax = {1.5F, 3.0F, 0.5F};
+        vanta::math::Mat4 viewProjection = vanta::math::Mat4::Identity();
+        for (int row = 0; row < 3; ++row)
+        {
+            for (int column = 0; column < 3; ++column)
+                draw.world.At(row, column) = unit(random) + (row == column ? 1.5F : 0.0F);
+            draw.world.At(row, 3) = unit(random) * 12.0F;
+        }
+        for (int row = 0; row < 4; ++row)
+            for (int column = 0; column < 4; ++column)
+                viewProjection.At(row, column) = unit(random) * 0.25F + (row == column ? 0.25F : 0.0F);
+        const bool expected = ReferenceDrawVisible(draw, viewProjection);
+        Require(IsSubmittedDrawVisible(draw, viewProjection) == expected);
+        (expected ? visible : hidden) += 1U;
+    }
+    Require(visible > 100U && hidden > 100U);
+}
+
+// Incremental updates must match a cache expanded from scratch after any mix of
+// additions, removals, reorders and resource swaps.
+void CheckIncrementalGeometryCache()
+{
+    SceneSubmission scene;
+    std::vector<MeshHandle> meshes;
+    std::vector<MaterialHandle> materials;
+    for (int index = 0; index < 5; ++index)
+    {
+        meshes.push_back(scene.CreateMesh(Triangle()));
+        materials.push_back(scene.CreateMaterial(
+            MaterialDescription{{0.1F * static_cast<float>(index + 1), 0.5F, 0.5F}, 0.5F, 0.0F}));
+    }
+    std::vector<InstanceHandle> instances;
+    for (int index = 0; index < 60; ++index)
+        instances.push_back(scene.CreateInstance(meshes[index % 3], materials[index % 3],
+            vanta::math::Mat4::Identity()));
+
+    std::mt19937 random(5U);
+    SubmittedSceneGeometryCache cache;
+    std::string error;
+    for (int step = 0; step < 200; ++step)
+    {
+        for (int change = 0; change < 4; ++change)
+        {
+            const InstanceHandle target = instances[random() % instances.size()];
+            if (random() % 3U == 0U)
+                Require(scene.SetResources(target, meshes[random() % 5U], materials[random() % 5U]));
+            else
+                Require(scene.SetVisible(target, random() % 2U == 0U));
+        }
+        const SceneFrame frame = scene.BuildFrame(FrameView{});
+        Require(BuildSubmittedSceneGeometry(frame, cache, error));
+        Require(cache.geometry.draws.size() == frame.draws.size());
+        std::size_t batched = 0U;
+        for (const auto& batch : cache.geometry.batches)
+        {
+            batched += batch.drawIndices.size();
+            for (const std::uint32_t drawIndex : batch.drawIndices)
+            {
+                Require(drawIndex < frame.draws.size());
+                const SubmittedDrawRange& range = cache.geometry.draws[drawIndex];
+                Require(range.firstIndex == batch.firstIndex && range.firstVertex == batch.firstVertex);
+                Require(range.material.baseColor.x ==
+                    frame.draws[drawIndex].material->description.baseColor.x);
+                Require(cache.geometry.vertices[range.firstVertex].color[0] ==
+                    range.material.baseColor.x);
+            }
+        }
+        Require(batched == frame.draws.size());
+    }
 }
 
 int main()
@@ -872,5 +978,7 @@ int main()
     Require(scene.MeshCount() == 0U && scene.MaterialCount() == 0U &&
            scene.InstanceCount() == 0U && scene.VisibleInstanceCount() == 0U);
     Require(!scene.Contains(replacement));
+    CheckVisibilityAgainstReference();
+    CheckIncrementalGeometryCache();
     return 0;
 }

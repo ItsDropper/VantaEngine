@@ -112,8 +112,9 @@ struct TemporalConstants
     float skyZenithColor[4];
     float environmentSunColor[4];
     float postProcessParameters[4];
+    float sunDirectionWorld[4];
 };
-static_assert(sizeof(TemporalConstants) == 224);
+static_assert(sizeof(TemporalConstants) == 240);
 
 struct GpuDrawChunk
 {
@@ -2215,6 +2216,9 @@ void D3D12Renderer::RenderInternal(float elapsedSeconds, float cameraX, float ca
     temporalConstants.postProcessParameters[1] = postProcess.ambientOcclusionStrength;
     temporalConstants.postProcessParameters[2] = postProcess.bloomIntensity;
     temporalConstants.postProcessParameters[3] = postProcess.bloomThreshold;
+    temporalConstants.sunDirectionWorld[0] = lightDirection.x;
+    temporalConstants.sunDirectionWorld[1] = lightDirection.y;
+    temporalConstants.sunDirectionWorld[2] = lightDirection.z;
     auto& shadowInstances = m_submittedShadowInstanceScratch;
     auto& sceneInstances = m_submittedSceneInstanceScratch;
     auto& shadowBatchDraws = m_submittedShadowBatchScratch;

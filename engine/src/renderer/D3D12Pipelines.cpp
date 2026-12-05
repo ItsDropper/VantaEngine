@@ -1,4 +1,7 @@
 #include "vanta/renderer/D3D12Renderer.hpp"
+#include "vanta/renderer/WindingConvention.hpp"
+#include "SkyCloudsHlsl.hpp"
+#include "SnowSurfaceHlsl.hpp"
 
 #include "vanta/core/Log.hpp"
 
@@ -10,7 +13,7 @@ namespace vanta
 {
 namespace
 {
-constexpr char kSceneShader[] = R"VANTA0(
+constexpr char kSceneShader[] = VANTA_SNOW_SURFACE_HLSL R"VANTA0(
 cbuffer SceneConstants : register(b0)
 {
     float4x4 viewProjection;
@@ -175,25 +178,36 @@ float TerrainNoise(float2 p)
     n += ValueNoise(p * 5.11 - 9.0) * 0.15;
     return n;
 }
-float CalculateShadow(float3 worldPosition, float3 normal, float3 lightDirection,
-                      float cameraDistanceSquared)
+float CalculateShadow(float3 worldPosition, float3 normal, float3 lightDirection)
 {
-    const float nearSplitSquared = cascadeSplits.x * cascadeSplits.x;
-    const float midSplitSquared = cascadeSplits.y * cascadeSplits.y;
-    int cascade = cameraDistanceSquared < nearSplitSquared ? 0 :
-                  (cameraDistanceSquared < midSplitSquared ? 1 : 2);
-    float4 shadowClip = mul(lightViewProjection[cascade], float4(worldPosition, 1.0));
-    if (shadowClip.w <= 0.0) return 1.0;
-    float3 projected = shadowClip.xyz / shadowClip.w;
+    const float slope = 1.0 - saturate(dot(normal, lightDirection));
+    // Use the finest cascade that actually contains the receiver. The receiver is
+    // offset along its normal by a few of that cascade's texels, which removes
+    // self-shadowing at low winter sun angles without detaching contact shadows.
+    int cascade = -1;
+    float3 projected = 0.0;
+    [unroll] for (int candidate = 2; candidate >= 0; --candidate)
+    {
+        const float resolution = candidate == 0 ? 2048.0 : 1024.0;
+        const float texelWorld = 2.0 /
+            (max(length(lightViewProjection[candidate][0].xyz), 1.0e-6) * resolution);
+        const float4 clipPosition = mul(lightViewProjection[candidate],
+            float4(worldPosition + normal * texelWorld * (1.0 + 2.5 * slope), 1.0));
+        const float3 point_ = clipPosition.xyz / max(clipPosition.w, 1.0e-5);
+        if (all(abs(point_.xy) < 0.985) && point_.z > 0.0 && point_.z < 1.0)
+        {
+            cascade = candidate;
+            projected = point_;
+        }
+    }
+    if (cascade < 0) return 1.0;
     float2 uv = float2(projected.x * 0.5 + 0.5, 0.5 - projected.y * 0.5);
-    if (any(uv <= 0.001) || any(uv >= 0.999) || projected.z <= 0.0 || projected.z >= 1.0)
-        return 1.0;
 
     // Mid/far cascades occupy the upper-left 1024² region of their 2048² array slice.
     const float shadowScale = cascade == 0 ? 1.0 : 0.5;
     uv *= shadowScale;
-    const float2 texel = cascade == 0 ? 1.0 / 2048.0 : 1.0 / 1024.0;
-    const float bias = max(0.00018 * (1.0 - saturate(dot(normal, lightDirection))), 0.000045);
+    const float2 texel = 1.0 / 2048.0;
+    const float bias = 0.00006;
 
     // A single 3x3 PCF kernel costs nine depth reads. The previous blocker-search
     // plus filtering path performed eighteen reads for every shaded pixel, which
@@ -295,11 +309,6 @@ float4 PSMain(PSInput input, bool isFrontFace : SV_IsFrontFace) : SV_TARGET
         snowAlbedo = lerp(snowAlbedo, exposedRockAlbedo, exposedStone);
         albedo = lerp(albedo, snowAlbedo, snowTerrainMask);
         roughness = lerp(0.965, 0.76, packedMask * 0.58 + crustMask * 0.12);
-        microHeight = (broadDrift - 0.5) * 0.48 +
-            (crossWindDrift - 0.5) * 0.27 +
-            (crustNoise - 0.5) * 0.13 +
-            (crystalNoise - 0.5) * 0.075 +
-            (fineGrain - 0.5) * 0.035;
     }
 
     if (terrainColorMask > 0.001)
@@ -354,7 +363,15 @@ float4 PSMain(PSInput input, bool isFrontFace : SV_IsFrontFace) : SV_TARGET
     float3 bitangent = normalize(cross(n, tangent));
     float3 microNormal = normalize(n - tangent * ddx(microHeight) * 2.4 -
         bitangent * ddy(microHeight) * 2.4);
-    n = normalize(lerp(n, microNormal, terrainSurfaceMask * 0.92));
+    n = normalize(lerp(n, microNormal, terrainColorMask * 0.92));
+    const float snowFootprint = sqrt(max(length(dp1.xz) * length(dp2.xz), 1.0e-8));
+    if (snowTerrainMask > 0.5)
+    {
+        const float2 snowWind = environmentWind.w > 0.5
+            ? normalize(environmentWind.xy) : normalize(float2(0.914, 0.406));
+        ShadeSnowSurface(input.worldPosition, snowFootprint, snowWind, n, albedo);
+        h = normalize(v + l);
+    }
 
     // Imported-material relief is only relevant when no authored normal map is
     // present and the pixel is not already using the terrain micro-normal path.
@@ -445,7 +462,7 @@ float4 PSMain(PSInput input, bool isFrontFace : SV_IsFrontFace) : SV_TARGET
     float g = GeometrySchlick(ndv, roughness) * GeometrySchlick(max(ndl, 0.001), roughness);
     float3 specular = d * g * f / max(4.0 * ndv * max(ndl, 0.001), 0.001);
     float3 kD = (1.0 - f) * (1.0 - metallic);
-    float shadow = CalculateShadow(input.worldPosition, n, l, cameraDistanceSquared);
+    float shadow = CalculateShadow(input.worldPosition, n, l);
     // Atmospheric transmittance is constant for the frame and is precomputed
     // on the CPU; avoid asin/pow/exp in every shaded pixel.
     float3 daylightColor = environmentSunColor.rgb;
@@ -483,6 +500,9 @@ float4 PSMain(PSInput input, bool isFrontFace : SV_IsFrontFace) : SV_TARGET
         (wrappedSnowDiffuse * 0.075 + snowBackScatter * 0.12) *
         snowSubsurfaceMask * lerp(0.35, 1.0, shadow);
     direct += snowTransmission;
+    if (snowTerrainMask > 0.5)
+        direct += daylightColor * lighting.w * shadow * saturate(dot(n, l) * 4.0) *
+            SnowGlint(input.worldPosition, n, h, snowFootprint) * 1.6;
     // Hemispherical sky irradiance: the horizon carries atmospheric haze while
     // the upper hemisphere retains the colder blue skylight of a clear winter day.
     float3 ambient;
@@ -609,15 +629,179 @@ bool CreateUploadBuffer(ID3D12Device* device, UINT64 size, Microsoft::WRL::ComPt
         D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(resource.GetAddressOf())));
 }
 
+constexpr char kPostProcessShader[] = VANTA_SKY_CLOUDS_HLSL R"(
+Texture2D hdrScene : register(t0);
+Texture2D sceneDepth : register(t1);
+Texture2D<float4> historyColor0 : register(t3);
+Texture2D<float4> historyColor1 : register(t4);
+SamplerState linearClamp : register(s0);
+cbuffer TemporalConstants : register(b1)
+{
+    float4x4 inverseViewProjection;
+    float4x4 previousViewProjection;
+    float4 temporalParams;
+    float4 sunParameters;
+    float4 skyHorizonColor;
+    float4 skyZenithColor;
+    float4 environmentSunColor;
+    float4 postProcessParameters;
+    float4 sunDirectionWorld;
+};
+float3 ResolvedColor(float2 uv)
+{
+    return temporalParams.z < 0.5
+        ? historyColor0.SampleLevel(linearClamp, uv, 0).rgb
+        : historyColor1.SampleLevel(linearClamp, uv, 0).rgb;
+}
+struct VSOut { float4 position : SV_POSITION; float2 uv : TEXCOORD0; };
+VSOut VSMain(uint id : SV_VertexID)
+{
+    VSOut o;
+    o.uv = float2((id << 1) & 2, id & 2);
+    o.position = float4(o.uv.x * 2.0 - 1.0, 1.0 - o.uv.y * 2.0, 0.0, 1.0);
+    return o;
+}
+float3 ACES(float3 x)
+{
+    return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
+}
+float3 LinearToSRGB(float3 linearColor)
+{
+    linearColor = max(linearColor, 0.0);
+    float3 low = linearColor * 12.92;
+    float3 high = 1.055 * pow(linearColor, 1.0 / 2.4) - 0.055;
+    return lerp(low, high, step(0.0031308, linearColor));
+}
+float4 PSMain(VSOut input) : SV_TARGET
+{
+    float depth = sceneDepth.SampleLevel(linearClamp, input.uv, 0).r;
+    if (depth >= 0.99999)
+    {
+        if (environmentSunColor.w > 0.5)
+        {
+            float2 ndc = float2(input.uv.x * 2.0 - 1.0, 1.0 - input.uv.y * 2.0);
+            float4 nearPoint = mul(inverseViewProjection, float4(ndc, 0.0, 1.0));
+            float4 farPoint = mul(inverseViewProjection, float4(ndc, 1.0, 1.0));
+            float3 direction = normalize(farPoint.xyz / farPoint.w - nearPoint.xyz / nearPoint.w);
+            float3 overcast = OvercastSky(direction, sunDirectionWorld.xyz, skyHorizonColor.rgb,
+                skyZenithColor.rgb, environmentSunColor.rgb);
+            return float4(LinearToSRGB(ACES(overcast * exp2(postProcessParameters.x))), 1.0);
+        }
+        float horizon = saturate(1.0 - abs(input.uv.y - 0.52) * 1.7);
+        float daylight = saturate(sunParameters.z);
+        float3 nightZenith = float3(0.006, 0.012, 0.032);
+        float3 dayZenith = float3(0.075, 0.20, 0.42);
+        float customEnvironment = step(0.5, environmentSunColor.w);
+        float3 zenith = lerp(lerp(nightZenith, dayZenith, daylight),
+            skyZenithColor.rgb, customEnvironment);
+        float3 nightHorizon = float3(0.025, 0.035, 0.075);
+        float3 sunsetHorizon = float3(0.95, 0.24, 0.075);
+        float3 dayHorizon = float3(0.56, 0.72, 0.86);
+        float3 defaultHorizon = lerp(lerp(nightHorizon, sunsetHorizon,
+            saturate(sunParameters.w * (1.0 - daylight))), dayHorizon, daylight);
+        float3 horizonColor = lerp(defaultHorizon, skyHorizonColor.rgb, customEnvironment);
+        float3 sky = lerp(zenith, horizonColor, smoothstep(0.12, 0.58, input.uv.y));
+        float horizonScattering = exp(-abs(input.uv.y - 0.52) * 8.0);
+        sky += horizonColor * horizonScattering * (0.035 + 0.045 * daylight);
+        float2 sunUv = input.uv - sunParameters.xy;
+        float sun = exp(-dot(sunUv, sunUv) * 1900.0);
+        float halo = exp(-dot(sunUv, sunUv) * 85.0);
+        float3 defaultSolarDisc = lerp(float3(1.0, 0.32, 0.10), float3(1.0, 0.91, 0.73), daylight);
+        float3 solarDisc = lerp(defaultSolarDisc, environmentSunColor.rgb, customEnvironment);
+        sky += solarDisc * (sun * 7.0 * daylight + halo * 0.8 * saturate(daylight + 0.18));
+        sky += float3(0.12, 0.16, 0.24) * horizon * daylight;
+        return float4(LinearToSRGB(ACES(max(sky, 0.0) *
+            exp2(postProcessParameters.x))), 1.0);
+    }
+    uint width, height;
+    hdrScene.GetDimensions(width, height);
+    float2 texel = 1.0 / float2(max(width, 1u), max(height, 1u));
+    float3 color = max(ResolvedColor(input.uv), 0.0);
+    // Horizon-based screen-space ambient occlusion. Reconstruct view/world
+    // positions from the depth buffer, estimate the local surface normal, then
+    // integrate the maximum horizon elevation over eight azimuths and four steps.
+    // Unlike raw depth-difference darkening this is distance/radius aware and
+    // suppresses false halos at large depth discontinuities.
+    float4 centerH = mul(inverseViewProjection,
+        float4(input.uv.x * 2.0 - 1.0, 1.0 - input.uv.y * 2.0, depth, 1.0));
+    float3 centerPosition = centerH.xyz / max(abs(centerH.w), 1.0e-5);
+    float2 pixel = texel;
+    float depthRight = sceneDepth.SampleLevel(linearClamp, saturate(input.uv + float2(pixel.x, 0.0)), 0).r;
+    float depthDown = sceneDepth.SampleLevel(linearClamp, saturate(input.uv + float2(0.0, pixel.y)), 0).r;
+    float4 rightH = mul(inverseViewProjection,
+        float4((input.uv.x + pixel.x) * 2.0 - 1.0, 1.0 - input.uv.y * 2.0, depthRight, 1.0));
+    float4 downH = mul(inverseViewProjection,
+        float4(input.uv.x * 2.0 - 1.0, 1.0 - (input.uv.y + pixel.y) * 2.0, depthDown, 1.0));
+    float3 rightPosition = rightH.xyz / max(abs(rightH.w), 1.0e-5);
+    float3 downPosition = downH.xyz / max(abs(downH.w), 1.0e-5);
+    float3 surfaceNormal = normalize(cross(rightPosition - centerPosition,
+        downPosition - centerPosition));
+    if (dot(surfaceNormal, centerPosition) > 0.0) surfaceNormal = -surfaceNormal;
+    const float2 directions[8] = {
+        float2(1.0, 0.0), float2(0.7071, 0.7071),
+        float2(0.0, 1.0), float2(-0.7071, 0.7071),
+        float2(-1.0, 0.0), float2(-0.7071, -0.7071),
+        float2(0.0, -1.0), float2(0.7071, -0.7071)
+    };
+    float horizonOcclusion = 0.0;
+    float horizonWeight = 0.0;
+    const float aoRadiusPixels = 14.0;
+    [unroll] for (int directionIndex = 0; directionIndex < 8; ++directionIndex)
+    {
+        float horizon = -1.0;
+        [unroll] for (int stepIndex = 1; stepIndex <= 4; ++stepIndex)
+        {
+            float stepScale = (float)stepIndex * 0.25;
+            float2 sampleUv = saturate(input.uv +
+                directions[directionIndex] * pixel * aoRadiusPixels * stepScale);
+            float sampleDepth = sceneDepth.SampleLevel(linearClamp, sampleUv, 0).r;
+            float4 sampleH = mul(inverseViewProjection,
+                float4(sampleUv.x * 2.0 - 1.0, 1.0 - sampleUv.y * 2.0, sampleDepth, 1.0));
+            float3 samplePosition = sampleH.xyz / max(abs(sampleH.w), 1.0e-5);
+            float3 delta = samplePosition - centerPosition;
+            float distanceSquared = dot(delta, delta);
+            float distanceToSample = sqrt(max(distanceSquared, 1.0e-5));
+            float elevation = dot(surfaceNormal, delta / distanceToSample);
+            float rangeFade = saturate(1.0 - distanceToSample / 2.8);
+            horizon = max(horizon, elevation * rangeFade);
+        }
+        float directionalOcclusion = saturate(horizon - 0.035);
+        horizonOcclusion += directionalOcclusion * directionalOcclusion;
+        horizonWeight += 1.0;
+    }
+    float ao = 1.0 - saturate(horizonOcclusion / max(horizonWeight, 1.0)) *
+        saturate(postProcessParameters.y);
+    color *= ao;
+    float3 bloom = 0.0;
+    [unroll] for (int y = -1; y <= 1; ++y)
+    {
+        [unroll] for (int x = -1; x <= 1; ++x)
+        {
+            float3 sampleColor = ResolvedColor(
+                saturate(input.uv + float2(x, y) * texel * 4.0));
+            float luminance = dot(sampleColor, float3(0.2126, 0.7152, 0.0722));
+            bloom += sampleColor * smoothstep(postProcessParameters.w,
+                postProcessParameters.w * 2.8, luminance);
+        }
+    }
+    color += bloom * (postProcessParameters.z / 9.0);
+    // Keep display transform channel-neutral; tint correction belongs in lighting,
+    // not in a global per-channel multiplier applied to every material.
+    color = LinearToSRGB(ACES(color * exp2(postProcessParameters.x)));
+    return float4(color, 1.0);
+}
+)";
+
 } // namespace
 
 bool ValidateD3D12SceneShader(std::string& error)
 {
-    const auto compile = [&error](const char* entryPoint, const char* profile)
+    const auto compile = [&error](const char* source, const std::size_t length,
+        const char* entryPoint, const char* profile)
     {
         Microsoft::WRL::ComPtr<ID3DBlob> bytecode;
         Microsoft::WRL::ComPtr<ID3DBlob> errors;
-        const HRESULT result = D3DCompile(kSceneShader, sizeof(kSceneShader) - 1U,
+        const HRESULT result = D3DCompile(source, length,
             nullptr, nullptr, nullptr, entryPoint, profile, D3DCOMPILE_ENABLE_STRICTNESS,
             0U, bytecode.GetAddressOf(), errors.GetAddressOf());
         if (SUCCEEDED(result))
@@ -628,7 +812,10 @@ bool ValidateD3D12SceneShader(std::string& error)
             : std::string("D3D12 scene shader compilation failed without diagnostics.");
         return false;
     };
-    if (!compile("VSMain", "vs_5_0") || !compile("PSMain", "ps_5_0"))
+    if (!compile(kSceneShader, sizeof(kSceneShader) - 1U, "VSMain", "vs_5_0") ||
+        !compile(kSceneShader, sizeof(kSceneShader) - 1U, "PSMain", "ps_5_0") ||
+        !compile(kPostProcessShader, sizeof(kPostProcessShader) - 1U, "VSMain", "vs_5_0") ||
+        !compile(kPostProcessShader, sizeof(kPostProcessShader) - 1U, "PSMain", "ps_5_0"))
         return false;
     error.clear();
     return true;
@@ -798,7 +985,8 @@ bool D3D12Renderer::CreatePipeline()
     }
     const D3D12_RENDER_TARGET_BLEND_DESC transparentBlendState = transparentBlend;
     pso.RasterizerState.CullMode = D3D12_CULL_MODE_BACK;
-    pso.RasterizerState.FrontCounterClockwise = TRUE;
+    pso.RasterizerState.FrontCounterClockwise =
+        renderer::kFrontFaceIsCounterClockwiseOnScreen ? TRUE : FALSE;
     pso.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
     pso.BlendState.RenderTarget[0] = defaultBlend;
     if (FAILED(m_device->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(m_singleSidedPipelineState.GetAddressOf())))) {
@@ -895,7 +1083,8 @@ float4 VSMain(VSInput input) : SV_POSITION
         return false;
     }
     pso.RasterizerState.CullMode = D3D12_CULL_MODE_BACK;
-    pso.RasterizerState.FrontCounterClockwise = TRUE;
+    pso.RasterizerState.FrontCounterClockwise =
+        renderer::kFrontFaceIsCounterClockwiseOnScreen ? TRUE : FALSE;
     if (FAILED(m_device->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(m_singleSidedShadowPipelineState.GetAddressOf())))) {
         LogError("Direct3D 12: single-sided cascaded shadow pipeline creation failed.");
         return false;
@@ -1089,156 +1278,7 @@ TemporalOutput PSMain(VSOut input)
 
 bool D3D12Renderer::CreatePostProcessPipeline()
 {
-    constexpr char shader[] = R"(
-Texture2D hdrScene : register(t0);
-Texture2D sceneDepth : register(t1);
-Texture2D<float4> historyColor0 : register(t3);
-Texture2D<float4> historyColor1 : register(t4);
-SamplerState linearClamp : register(s0);
-cbuffer TemporalConstants : register(b1)
-{
-    float4x4 inverseViewProjection;
-    float4x4 previousViewProjection;
-    float4 temporalParams;
-    float4 sunParameters;
-    float4 skyHorizonColor;
-    float4 skyZenithColor;
-    float4 environmentSunColor;
-};
-float3 ResolvedColor(float2 uv)
-{
-    return temporalParams.z < 0.5
-        ? historyColor0.SampleLevel(linearClamp, uv, 0).rgb
-        : historyColor1.SampleLevel(linearClamp, uv, 0).rgb;
-}
-struct VSOut { float4 position : SV_POSITION; float2 uv : TEXCOORD0; };
-VSOut VSMain(uint id : SV_VertexID)
-{
-    VSOut o;
-    o.uv = float2((id << 1) & 2, id & 2);
-    o.position = float4(o.uv.x * 2.0 - 1.0, 1.0 - o.uv.y * 2.0, 0.0, 1.0);
-    return o;
-}
-float3 ACES(float3 x)
-{
-    return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
-}
-float3 LinearToSRGB(float3 linearColor)
-{
-    linearColor = max(linearColor, 0.0);
-    float3 low = linearColor * 12.92;
-    float3 high = 1.055 * pow(linearColor, 1.0 / 2.4) - 0.055;
-    return lerp(low, high, step(0.0031308, linearColor));
-}
-float4 PSMain(VSOut input) : SV_TARGET
-{
-    float depth = sceneDepth.SampleLevel(linearClamp, input.uv, 0).r;
-    if (depth >= 0.99999)
-    {
-        float horizon = saturate(1.0 - abs(input.uv.y - 0.52) * 1.7);
-        float daylight = saturate(sunParameters.z);
-        float3 nightZenith = float3(0.006, 0.012, 0.032);
-        float3 dayZenith = float3(0.075, 0.20, 0.42);
-        float customEnvironment = step(0.5, environmentSunColor.w);
-        float3 zenith = lerp(lerp(nightZenith, dayZenith, daylight),
-            skyZenithColor.rgb, customEnvironment);
-        float3 nightHorizon = float3(0.025, 0.035, 0.075);
-        float3 sunsetHorizon = float3(0.95, 0.24, 0.075);
-        float3 dayHorizon = float3(0.56, 0.72, 0.86);
-        float3 defaultHorizon = lerp(lerp(nightHorizon, sunsetHorizon,
-            saturate(sunParameters.w * (1.0 - daylight))), dayHorizon, daylight);
-        float3 horizonColor = lerp(defaultHorizon, skyHorizonColor.rgb, customEnvironment);
-        float3 sky = lerp(zenith, horizonColor, smoothstep(0.12, 0.58, input.uv.y));
-        float horizonScattering = exp(-abs(input.uv.y - 0.52) * 8.0);
-        sky += horizonColor * horizonScattering * (0.035 + 0.045 * daylight);
-        float2 sunUv = input.uv - sunParameters.xy;
-        float sun = exp(-dot(sunUv, sunUv) * 1900.0);
-        float halo = exp(-dot(sunUv, sunUv) * 85.0);
-        float3 defaultSolarDisc = lerp(float3(1.0, 0.32, 0.10), float3(1.0, 0.91, 0.73), daylight);
-        float3 solarDisc = lerp(defaultSolarDisc, environmentSunColor.rgb, customEnvironment);
-        sky += solarDisc * (sun * 7.0 * daylight + halo * 0.8 * saturate(daylight + 0.18));
-        sky += float3(0.12, 0.16, 0.24) * horizon * daylight;
-        return float4(LinearToSRGB(ACES(max(sky, 0.0) *
-            exp2(postProcessParameters.x))), 1.0);
-    }
-    uint width, height;
-    hdrScene.GetDimensions(width, height);
-    float2 texel = 1.0 / float2(max(width, 1u), max(height, 1u));
-    float3 color = max(ResolvedColor(input.uv), 0.0);
-    // Horizon-based screen-space ambient occlusion. Reconstruct view/world
-    // positions from the depth buffer, estimate the local surface normal, then
-    // integrate the maximum horizon elevation over eight azimuths and four steps.
-    // Unlike raw depth-difference darkening this is distance/radius aware and
-    // suppresses false halos at large depth discontinuities.
-    float4 centerH = mul(inverseViewProjection,
-        float4(input.uv.x * 2.0 - 1.0, 1.0 - input.uv.y * 2.0, depth, 1.0));
-    float3 centerPosition = centerH.xyz / max(abs(centerH.w), 1.0e-5);
-    float2 pixel = texel;
-    float depthRight = sceneDepth.SampleLevel(linearClamp, saturate(input.uv + float2(pixel.x, 0.0)), 0).r;
-    float depthDown = sceneDepth.SampleLevel(linearClamp, saturate(input.uv + float2(0.0, pixel.y)), 0).r;
-    float4 rightH = mul(inverseViewProjection,
-        float4((input.uv.x + pixel.x) * 2.0 - 1.0, 1.0 - input.uv.y * 2.0, depthRight, 1.0));
-    float4 downH = mul(inverseViewProjection,
-        float4(input.uv.x * 2.0 - 1.0, 1.0 - (input.uv.y + pixel.y) * 2.0, depthDown, 1.0));
-    float3 rightPosition = rightH.xyz / max(abs(rightH.w), 1.0e-5);
-    float3 downPosition = downH.xyz / max(abs(downH.w), 1.0e-5);
-    float3 surfaceNormal = normalize(cross(rightPosition - centerPosition,
-        downPosition - centerPosition));
-    if (dot(surfaceNormal, centerPosition) > 0.0) surfaceNormal = -surfaceNormal;
-    const float2 directions[8] = {
-        float2(1.0, 0.0), float2(0.7071, 0.7071),
-        float2(0.0, 1.0), float2(-0.7071, 0.7071),
-        float2(-1.0, 0.0), float2(-0.7071, -0.7071),
-        float2(0.0, -1.0), float2(0.7071, -0.7071)
-    };
-    float horizonOcclusion = 0.0;
-    float horizonWeight = 0.0;
-    const float aoRadiusPixels = 14.0;
-    [unroll] for (int directionIndex = 0; directionIndex < 8; ++directionIndex)
-    {
-        float horizon = -1.0;
-        [unroll] for (int stepIndex = 1; stepIndex <= 4; ++stepIndex)
-        {
-            float stepScale = (float)stepIndex * 0.25;
-            float2 sampleUv = saturate(input.uv +
-                directions[directionIndex] * pixel * aoRadiusPixels * stepScale);
-            float sampleDepth = sceneDepth.SampleLevel(linearClamp, sampleUv, 0).r;
-            float4 sampleH = mul(inverseViewProjection,
-                float4(sampleUv.x * 2.0 - 1.0, 1.0 - sampleUv.y * 2.0, sampleDepth, 1.0));
-            float3 samplePosition = sampleH.xyz / max(abs(sampleH.w), 1.0e-5);
-            float3 delta = samplePosition - centerPosition;
-            float distanceSquared = dot(delta, delta);
-            float distanceToSample = sqrt(max(distanceSquared, 1.0e-5));
-            float elevation = dot(surfaceNormal, delta / distanceToSample);
-            float rangeFade = saturate(1.0 - distanceToSample / 2.8);
-            horizon = max(horizon, elevation * rangeFade);
-        }
-        float directionalOcclusion = saturate(horizon - 0.035);
-        horizonOcclusion += directionalOcclusion * directionalOcclusion;
-        horizonWeight += 1.0;
-    }
-    float ao = 1.0 - saturate(horizonOcclusion / max(horizonWeight, 1.0)) *
-        saturate(postProcessParameters.y);
-    color *= ao;
-    float3 bloom = 0.0;
-    [unroll] for (int y = -1; y <= 1; ++y)
-    {
-        [unroll] for (int x = -1; x <= 1; ++x)
-        {
-            float3 sampleColor = ResolvedColor(
-                saturate(input.uv + float2(x, y) * texel * 4.0));
-            float luminance = dot(sampleColor, float3(0.2126, 0.7152, 0.0722));
-            bloom += sampleColor * smoothstep(postProcessParameters.w,
-                postProcessParameters.w * 2.8, luminance);
-        }
-    }
-    color += bloom * (postProcessParameters.z / 9.0);
-    // Keep display transform channel-neutral; tint correction belongs in lighting,
-    // not in a global per-channel multiplier applied to every material.
-    color = LinearToSRGB(ACES(color * exp2(postProcessParameters.x)));
-    return float4(color, 1.0);
-}
-)";
+    const auto& shader = kPostProcessShader;
     Microsoft::WRL::ComPtr<ID3DBlob> vs, ps, errors;
     UINT flags = D3DCOMPILE_ENABLE_STRICTNESS;
 #if defined(_DEBUG)

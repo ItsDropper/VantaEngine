@@ -33,6 +33,11 @@ public:
     void Render(float elapsedSeconds, float cameraX, float cameraY, float cameraZ, float cameraYaw, float cameraPitch,
                 const renderer::SceneFrame* submittedScene = nullptr);
     [[nodiscard]] bool Render(const renderer::SceneFrame& submittedScene);
+    // The discard swap chain does not preserve contents across Present, so a copy is
+    // retained only after a caller opts in (capture and diagnostics tooling).
+    void EnableFrameReadback() noexcept { m_retainPresentedFrame = true; }
+    [[nodiscard]] bool ReadbackPresentedFrame(std::vector<std::uint8_t>& bgra,
+        UINT& width, UINT& height, std::string& error);
     [[nodiscard]] bool IsDeviceLost() const noexcept { return m_deviceLost; }
 
 private:
@@ -148,6 +153,8 @@ private:
 
     renderer::AdaptiveWorldBudget m_worldBudget;
     bool m_deviceLost = false;
+    bool m_retainPresentedFrame = false;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> m_presentedCopy;
     bool m_lastFrameSucceeded = false;
     UINT m_width = 0;
     UINT m_height = 0;

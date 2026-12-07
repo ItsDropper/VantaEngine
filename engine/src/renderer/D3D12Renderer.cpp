@@ -113,8 +113,10 @@ struct TemporalConstants
     float environmentSunColor[4];
     float postProcessParameters[4];
     float sunDirectionWorld[4];
+    float gradeParameters[4];
+    float gradeSeed[4];
 };
-static_assert(sizeof(TemporalConstants) == 240);
+static_assert(sizeof(TemporalConstants) == 272);
 
 struct GpuDrawChunk
 {
@@ -2216,6 +2218,11 @@ void D3D12Renderer::RenderInternal(float elapsedSeconds, float cameraX, float ca
     temporalConstants.postProcessParameters[1] = postProcess.ambientOcclusionStrength;
     temporalConstants.postProcessParameters[2] = postProcess.bloomIntensity;
     temporalConstants.postProcessParameters[3] = postProcess.bloomThreshold;
+    temporalConstants.gradeParameters[0] = postProcess.contrast;
+    temporalConstants.gradeParameters[1] = postProcess.saturation;
+    temporalConstants.gradeParameters[2] = postProcess.vignette;
+    temporalConstants.gradeParameters[3] = postProcess.filmGrain;
+    temporalConstants.gradeSeed[0] = static_cast<float>((submittedScene != nullptr ? submittedScene->view.frameNumber : 0U) % 97U) * 7.31F;
     temporalConstants.sunDirectionWorld[0] = lightDirection.x;
     temporalConstants.sunDirectionWorld[1] = lightDirection.y;
     temporalConstants.sunDirectionWorld[2] = lightDirection.z;

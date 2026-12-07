@@ -61,6 +61,8 @@ struct TemporalConstants
     UINT historyValid = 0;
     float padding[3]{};
     float postProcessParameters[4]{};
+    float gradeParameters[4]{};
+    float gradeSeed[4]{};
 };
 
 struct SkyConstants
@@ -551,7 +553,25 @@ cbuffer TemporalConstants : register(b0)
     uint historyValid;
     float3 temporalPadding;
     float4 postProcessParameters;
+    float4 gradeParameters;
+    float4 gradeSeed;
 };
+float3 ApplyCameraGrade(float3 display, float2 uv, float4 grade, float seed)
+{
+    // Restrained, display-referred camera response: gentle contrast about mid grey, mild
+    // desaturation, a soft lens vignette and luminance-weighted film grain.
+    const float luma = dot(display, float3(0.2126, 0.7152, 0.0722));
+    display = lerp(luma.xxx, display, grade.y);
+    display = saturate((display - 0.5) * grade.x + 0.5);
+    const float2 centred = uv * 2.0 - 1.0;
+    const float radius = dot(centred, centred) * 0.5;
+    display *= 1.0 - grade.z * smoothstep(0.25, 1.0, radius);
+    const float2 pixel = uv * 1000.0 + seed;
+    const float noise = frac(sin(dot(pixel, float2(12.9898, 78.233))) * 43758.5453) +
+        frac(sin(dot(pixel.yx, float2(39.3468, 11.135))) * 24634.6345) - 1.0;
+    const float weight = 1.0 - 0.6 * dot(display, float3(0.3333, 0.3333, 0.3333));
+    return saturate(display + noise * grade.w * weight);
+}
 struct PostProcessOutput
 {
     float4 displayColor : SV_TARGET0;
@@ -665,7 +685,7 @@ PostProcessOutput PSMain(PixelInput input)
     }
     float3 hdr = max(temporalHdr + bloom * postProcessParameters.z, 0.0) *
         exp2(postProcessParameters.x);
-    float3 mapped = LinearToSRGB(ACESFilm(hdr));
+    float3 mapped = ApplyCameraGrade(LinearToSRGB(ACESFilm(hdr)), input.uv, gradeParameters, gradeSeed.x);
     PostProcessOutput output;
     output.displayColor = float4(mapped, 1.0);
     output.historyColor = float4(temporalHdr, 1.0);
@@ -2429,6 +2449,11 @@ void D3D11Renderer::Render(const float elapsedSeconds, const float cameraX, cons
     temporalConstants.postProcessParameters[1] = postProcess.ambientOcclusionStrength;
     temporalConstants.postProcessParameters[2] = postProcess.bloomIntensity;
     temporalConstants.postProcessParameters[3] = postProcess.bloomThreshold;
+    temporalConstants.gradeParameters[0] = postProcess.contrast;
+    temporalConstants.gradeParameters[1] = postProcess.saturation;
+    temporalConstants.gradeParameters[2] = postProcess.vignette;
+    temporalConstants.gradeParameters[3] = postProcess.filmGrain;
+    temporalConstants.gradeSeed[0] = static_cast<float>((submittedScene != nullptr ? submittedScene->view.frameNumber : 0U) % 97U) * 7.31F;
     D3D11_MAPPED_SUBRESOURCE temporalMapped{};
     if (SUCCEEDED(m_context->Map(m_postProcessTemporalBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &temporalMapped))) {
         *static_cast<TemporalConstants*>(temporalMapped.pData) = temporalConstants;

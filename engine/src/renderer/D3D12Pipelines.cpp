@@ -650,7 +650,25 @@ cbuffer TemporalConstants : register(b1)
     float4 environmentSunColor;
     float4 postProcessParameters;
     float4 sunDirectionWorld;
+    float4 gradeParameters;
+    float4 gradeSeed;
 };
+float3 ApplyCameraGrade(float3 display, float2 uv, float4 grade, float seed)
+{
+    // Restrained, display-referred camera response: gentle contrast about mid grey, mild
+    // desaturation, a soft lens vignette and luminance-weighted film grain.
+    const float luma = dot(display, float3(0.2126, 0.7152, 0.0722));
+    display = lerp(luma.xxx, display, grade.y);
+    display = saturate((display - 0.5) * grade.x + 0.5);
+    const float2 centred = uv * 2.0 - 1.0;
+    const float radius = dot(centred, centred) * 0.5;
+    display *= 1.0 - grade.z * smoothstep(0.25, 1.0, radius);
+    const float2 pixel = uv * 1000.0 + seed;
+    const float noise = frac(sin(dot(pixel, float2(12.9898, 78.233))) * 43758.5453) +
+        frac(sin(dot(pixel.yx, float2(39.3468, 11.135))) * 24634.6345) - 1.0;
+    const float weight = 1.0 - 0.6 * dot(display, float3(0.3333, 0.3333, 0.3333));
+    return saturate(display + noise * grade.w * weight);
+}
 float3 ResolvedColor(float2 uv)
 {
     return temporalParams.z < 0.5
@@ -792,6 +810,7 @@ float4 PSMain(VSOut input) : SV_TARGET
     // Keep display transform channel-neutral; tint correction belongs in lighting,
     // not in a global per-channel multiplier applied to every material.
     color = LinearToSRGB(ACES(color * exp2(postProcessParameters.x)));
+    color = ApplyCameraGrade(color, input.uv, gradeParameters, gradeSeed.x);
     return float4(color, 1.0);
 }
 )";
@@ -1239,7 +1258,7 @@ TemporalOutput PSMain(VSOut input)
         }
     }
     for (UINT i = 0; i < kFrameCount; ++i) {
-        if (!CreateUploadBuffer(m_device.Get(), 256, m_temporalConstantBuffers[i]) ||
+        if (!CreateUploadBuffer(m_device.Get(), 512, m_temporalConstantBuffers[i]) ||
             FAILED(m_temporalConstantBuffers[i]->Map(0, nullptr, &m_mappedTemporalConstants[i]))) {
             LogError("Direct3D 12: per-frame temporal constant buffer allocation failed.");
             return false;

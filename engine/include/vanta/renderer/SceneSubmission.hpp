@@ -106,6 +106,12 @@ struct PostProcessSettings
     // Bloom contribution and linear HDR luminance threshold.
     float bloomIntensity = 0.45F;
     float bloomThreshold = 1.0F;
+    // Restrained camera response applied after tone mapping. Contrast pivots on mid grey; saturation
+    // 1 is neutral; vignette is the corner darkening fraction; grain is the noise amplitude.
+    float contrast = 1.06F;
+    float saturation = 0.94F;
+    float vignette = 0.16F;
+    float filmGrain = 0.010F;
 };
 
 struct FrameView

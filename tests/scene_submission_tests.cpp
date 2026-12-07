@@ -167,6 +167,25 @@ int main()
     Require(ValidateFrameView(validEnvironmentView, frameValidationError));
     Require(frameValidationError.empty());
 
+    // Camera grade: defaults are valid and restrained; out-of-range or non-finite values are rejected.
+    {
+        FrameView gradeView;
+        std::string gradeError;
+        Require(ValidateFrameView(gradeView, gradeError));
+        Require(gradeView.postProcess.contrast >= 1.0F && gradeView.postProcess.contrast <= 1.2F);
+        Require(gradeView.postProcess.saturation > 0.8F && gradeView.postProcess.saturation <= 1.0F);
+        Require(gradeView.postProcess.filmGrain > 0.0F && gradeView.postProcess.filmGrain < 0.03F);
+        FrameView grain = gradeView;
+        grain.postProcess.filmGrain = 0.5F;
+        Require(!ValidateFrameView(grain, gradeError));
+        FrameView vignette = gradeView;
+        vignette.postProcess.vignette = std::numeric_limits<float>::quiet_NaN();
+        Require(!ValidateFrameView(vignette, gradeError));
+        FrameView contrast = gradeView;
+        contrast.postProcess.contrast = 3.0F;
+        Require(!ValidateFrameView(contrast, gradeError));
+    }
+
 
     // Meshlet preprocessing is deterministic, bounded, and independent of the renderer's
     // existing instance-buffer layout.

@@ -386,7 +386,13 @@ float4 PSMain(PixelInput input, bool isFrontFace : SV_IsFrontFace) : SV_TARGET
     const float3 positionDy = ddy(input.worldPosition);
     const float snowFootprint = sqrt(max(length(positionDx.xz) * length(positionDy.xz), 1.0e-8));
     if (advancedMaterial.w > 0.5 && advancedMaterial.w < 1.5)
-        clip(sampled.a - advancedMaterial.z);
+    {
+        // Dithered alpha test: the cutoff is jittered per pixel with interleaved gradient noise so
+        // foliage edges resolve into soft, grainy-then-temporally-smoothed coverage instead of a
+        // hard stair-stepped cut. Fully opaque and fully clear texels are unaffected.
+        const float edgeNoise = frac(52.9829189 * frac(dot(input.position.xy, float2(0.06711056, 0.00583715))));
+        clip(sampled.a - (advancedMaterial.z + (edgeNoise - 0.5) * 0.30));
+    }
     float3 albedo = max(sampled.rgb * baseColorFactor.rgb, 0.0);
     if (useTexture == 0)
     {

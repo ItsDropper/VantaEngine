@@ -256,7 +256,11 @@ float4 PSMain(PSInput input, bool isFrontFace : SV_IsFrontFace) : SV_TARGET
         baseColorAlpha = baseColorSample.a;
     }
     if (input.materialExtra1.z > 0.5 && input.materialExtra1.z < 1.5)
-        clip(baseColorAlpha - input.materialExtra1.y);
+    {
+        // Dithered alpha test (see the D3D11 path): jitter the cutoff per pixel for soft foliage edges.
+        const float edgeNoise = frac(52.9829189 * frac(dot(input.position.xy, float2(0.06711056, 0.00583715))));
+        clip(baseColorAlpha - (input.materialExtra1.y + (edgeNoise - 0.5) * 0.30));
+    }
     // Determine whether this pixel belongs to the procedural terrain before evaluating
     // its expensive multi-octave noise. The merged scene also contains foliage, cabins,
     // rocks and props; those pixels should not pay the terrain-material cost.

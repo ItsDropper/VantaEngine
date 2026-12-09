@@ -210,8 +210,16 @@ struct HiZBuildConstants
 static_assert(sizeof(HiZBuildConstants) == 32);
 
 constexpr UINT kShadowResolution = 2048;
-constexpr UINT64 kShadowConstantOffset = 512;
+// Per-frame constant buffer layout: scene constants first, then one 256-byte-aligned slot per shadow
+// cascade. The slots used to start at 512, inside the (larger) scene constants, so every frame the
+// cascade matrices and the elapsed time overwrote SH lighting coefficients and the buffer itself was
+// allocated smaller than the struct written into it.
+constexpr UINT64 kShadowConstantOffset = 1536;
 constexpr UINT64 kShadowConstantStride = 256;
+constexpr UINT64 kSceneConstantBufferBytes = kShadowConstantOffset + 3U * kShadowConstantStride;
+static_assert(kShadowConstantOffset % 256U == 0U);
+static_assert(kShadowConstantOffset >= sizeof(SceneConstants));
+static_assert(kSceneConstantBufferBytes == 2304U, "update the constant buffer allocation in D3D12Pipelines.cpp");
 
 constexpr char kGpuCullShader[] = R"(
 cbuffer CullConstants : register(b0)

@@ -983,7 +983,7 @@ bool D3D12Renderer::CreatePipeline()
     pso.SampleDesc.Count = 1;
     D3D12_RANGE noRead{0, 0};
     for (UINT i = 0; i < kFrameCount; ++i) {
-        if (!CreateUploadBuffer(m_device.Get(), 1280, m_constantBuffers[i]) ||
+        if (!CreateUploadBuffer(m_device.Get(), 2304, m_constantBuffers[i]) ||
             FAILED(m_constantBuffers[i]->Map(0, &noRead, &m_mappedConstants[i]))) {
             LogError("Direct3D 12: per-frame scene constant buffer allocation failed.");
             return false;

@@ -47,7 +47,8 @@ void ShadeSnowSurface(float3 worldPosition, float footprint, float2 wind,
     // Fresh powder settles bright in hollows' lee and wind-packed crust reads cooler.
     float crust = SnowNoise(p * 0.21 + 71.0);
     float patchiness = SnowNoise(p * 0.047 - 29.0);
-    albedo *= lerp(float3(0.925, 0.95, 0.985), float3(1.025, 1.02, 1.015),
+    // Real snow albedo is 0.8-0.9, never pure white; keeping it there stops overcast exposure from clipping the relief.
+    albedo *= 0.88 * lerp(float3(0.925, 0.95, 0.985), float3(1.025, 1.02, 1.015),
         saturate(crust * 0.65 + patchiness * 0.65 - 0.15));
 }
 // Isolated ice facets that catch direct sun near the camera.

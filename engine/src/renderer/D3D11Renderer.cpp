@@ -356,7 +356,7 @@ float ValueNoise(float3 p)
 float4 PSMain(PixelInput input, bool isFrontFace : SV_IsFrontFace) : SV_TARGET
 {
     float3 n = normalize(input.normal);
-    if (emissiveFactor.w > 0.5 && !isFrontFace) n = -n;
+    if (emissiveFactor.w > 0.5 && !isFrontFace && !(advancedMaterial.w > 0.5 && advancedMaterial.w < 1.5)) n = -n;
     if (textureFlags.x != 0)
     {
         // Derivative-built tangent frame avoids requiring imported tangents in the OBJ vertex format.

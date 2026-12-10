@@ -223,7 +223,7 @@ float CalculateShadow(float3 worldPosition, float3 normal, float3 lightDirection
 float4 PSMain(PSInput input, bool isFrontFace : SV_IsFrontFace) : SV_TARGET
 {
     float3 n = normalize(input.normal);
-    if (input.materialExtra1.w > 0.5 && !isFrontFace) n = -n;
+    if (input.materialExtra1.w > 0.5 && !isFrontFace && !(input.materialExtra1.z > 0.5 && input.materialExtra1.z < 1.5)) n = -n;
     uint materialFlags = (uint)(input.material.w + 0.5);
     float3 dp1 = ddx(input.worldPosition);
     float3 dp2 = ddy(input.worldPosition);
@@ -313,6 +313,30 @@ float4 PSMain(PSInput input, bool isFrontFace : SV_IsFrontFace) : SV_TARGET
         snowAlbedo = lerp(snowAlbedo, exposedRockAlbedo, exposedStone);
         albedo = lerp(albedo, snowAlbedo, snowTerrainMask);
         roughness = lerp(0.965, 0.76, packedMask * 0.58 + crustMask * 0.12);
+        // Photo-scan snow grain and micro-relief sampled in world space at two scales and orientations, so
+        // the surface keeps centimetre-scale structure at any UV density and the tiling does not line up.
+        // Gradients are explicit, so mip selection follows the real ground footprint.
+        if ((materialFlags & 3U) == 3U)
+        {
+            const float2x2 rotation = float2x2(0.8, -0.6, 0.6, 0.8);
+            const float2 uvA = worldXZ / 1.3;
+            const float2 uvB = mul(rotation, worldXZ) / 0.37 + float2(0.37, 0.71);
+            const float2 gAx = dp1.xz / 1.3, gAy = dp2.xz / 1.3;
+            const float2 gBx = mul(rotation, dp1.xz) / 0.37, gBy = mul(rotation, dp2.xz) / 0.37;
+            const float slice = input.color.a;
+            const float3 colourA = (submittedMaterial ? submittedAlbedoTexture.SampleGrad(linearWrap, float3(uvA, slice), gAx, gAy)
+                : modelAlbedoTexture.SampleGrad(linearWrap, float3(uvA, slice), gAx, gAy)).rgb;
+            const float3 colourB = (submittedMaterial ? submittedAlbedoTexture.SampleGrad(linearWrap, float3(uvB, slice), gBx, gBy)
+                : modelAlbedoTexture.SampleGrad(linearWrap, float3(uvB, slice), gBx, gBy)).rgb;
+            const float3 luma = float3(0.299, 0.587, 0.114);
+            albedo *= clamp(dot(colourA, luma) * dot(colourB, luma) / 0.62, 0.68, 1.12);
+            const float3 normalA = (submittedMaterial ? submittedNormalTexture.SampleGrad(linearWrap, float3(uvA, slice), gAx, gAy)
+                : modelNormalTexture.SampleGrad(linearWrap, float3(uvA, slice), gAx, gAy)).xyz * 2.0 - 1.0;
+            const float3 normalB = (submittedMaterial ? submittedNormalTexture.SampleGrad(linearWrap, float3(uvB, slice), gBx, gBy)
+                : modelNormalTexture.SampleGrad(linearWrap, float3(uvB, slice), gBx, gBy)).xyz * 2.0 - 1.0;
+            const float2 slopeB = mul(transpose(rotation), normalB.xy);
+            n = normalize(n + float3(normalA.x * 0.9 + slopeB.x * 0.7, 0.0, normalA.y * 0.9 + slopeB.y * 0.7));
+        }
     }
 
     if (terrainColorMask > 0.001)

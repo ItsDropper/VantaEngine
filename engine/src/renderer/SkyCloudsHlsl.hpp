@@ -41,8 +41,8 @@ float3 OvercastSky(float3 direction, float3 sunDirection, float3 horizonColor,
     float body = SkyFbm(plane * float2(0.62, 0.95) + warp * 1.7);
     float detail = SkyFbm(plane * 2.7 + warp * 2.4 + 41.0);
     float density = body * 0.78 + detail * 0.22;
-    float coverage = smoothstep(0.36, 0.60, density);
-    float thickness = smoothstep(0.46, 0.76, density);
+    float coverage = smoothstep(0.52, 0.74, density);
+    float thickness = smoothstep(0.58, 0.84, density);
     float cosSun = saturate(dot(direction, sunDirection));
     // Thin cloud transmits and forward-scatters sunlight; thick cloud bases darken.
     float3 lit = horizonColor * 1.18 + sunColor * (0.08 + 0.55 * pow(cosSun, 6.0));

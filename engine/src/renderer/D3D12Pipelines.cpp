@@ -178,7 +178,7 @@ float TerrainNoise(float2 p)
     n += ValueNoise(p * 5.11 - 9.0) * 0.15;
     return n;
 }
-float CalculateShadow(float3 worldPosition, float3 normal, float3 lightDirection)
+float CalculateShadow(float3 worldPosition, float3 normal, float3 lightDirection, float2 pixel)
 {
     const float slope = 1.0 - saturate(dot(normal, lightDirection));
     // Use the finest cascade that actually contains the receiver. The receiver is
@@ -214,11 +214,17 @@ float CalculateShadow(float3 worldPosition, float3 normal, float3 lightDirection
     // was disproportionately expensive on dense imported vegetation.
     float visibility = 0.0;
 )VANTA0"
-    R"VANTA1(    [unroll] for (int y = -1; y <= 1; ++y)
-        [unroll] for (int x = -1; x <= 1; ++x)
-            visibility += projected.z - bias <= shadowMap.SampleLevel(
-                linearClamp, float3(uv + texel * float2(x, y), cascade), 0) ? 1.0 : 0.0;
-    return lerp(0.24, 1.0, visibility / 9.0);
+    R"VANTA1(    // Twelve Vogel-disk taps rotated per pixel by interleaved gradient noise: the penumbra becomes a
+    // smooth, noise-dithered falloff that temporal accumulation resolves, instead of nine-level stair steps.
+    const float rotation = 6.2831853 * frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
+    [unroll] for (int tap = 0; tap < 12; ++tap)
+    {
+        const float radius = sqrt((tap + 0.5) / 12.0) * 2.2;
+        const float angle = tap * 2.3999632 + rotation;
+        visibility += projected.z - bias <= shadowMap.SampleLevel(
+            linearClamp, float3(uv + texel * radius * float2(cos(angle), sin(angle)), cascade), 0) ? 1.0 : 0.0;
+    }
+    return lerp(0.24, 1.0, visibility / 12.0);
 }
 float4 PSMain(PSInput input, bool isFrontFace : SV_IsFrontFace) : SV_TARGET
 {
@@ -490,7 +496,7 @@ float4 PSMain(PSInput input, bool isFrontFace : SV_IsFrontFace) : SV_TARGET
     float g = GeometrySchlick(ndv, roughness) * GeometrySchlick(max(ndl, 0.001), roughness);
     float3 specular = d * g * f / max(4.0 * ndv * max(ndl, 0.001), 0.001);
     float3 kD = (1.0 - f) * (1.0 - metallic);
-    float shadow = CalculateShadow(input.worldPosition, n, l);
+    float shadow = CalculateShadow(input.worldPosition, n, l, input.position.xy);
     // Atmospheric transmittance is constant for the frame and is precomputed
     // on the CPU; avoid asin/pow/exp in every shaded pixel.
     float3 daylightColor = environmentSunColor.rgb;

@@ -62,3 +62,52 @@ float SnowGlint(float3 worldPosition, float3 normal, float3 halfVector, float fo
     return pow(saturate(dot(facet, halfVector)), 90.0) * saturate(1.5 - footprint * 28.0);
 }
 )VSNOW"
+
+// Boot prints pressed into the snow. Included after a cbuffer that declares
+// `float4 snowFootprintCount` and `float4 snowFootprints[64]` (x, z, yaw, heel depth in metres).
+// The print is an analytic height field in world space: a boot-shaped pit with a steep wall, a
+// deeper heel, tread ridges and a rim of displaced snow, so it stays sharp at any camera distance.
+#define VANTA_SNOW_FOOTPRINT_HLSL R"VFOOT(
+float SnowFootprintHeight(float2 p, float4 stamp)
+{
+    float2 d = p - stamp.xy;
+    float2 forward = float2(cos(stamp.z), sin(stamp.z));
+    float u = dot(d, forward);
+    float v = dot(d, float2(-forward.y, forward.x));
+    float t = u / 0.16;
+    float halfWidth = lerp(0.034, 0.053, smoothstep(-0.9, 0.25, t));
+    halfWidth *= 1.0 - 0.5 * smoothstep(0.5, 1.0, t);
+    float r = sqrt(t * t + (v * v) / (halfWidth * halfWidth));
+    float depth = stamp.w * (1.0 + 0.30 * smoothstep(-0.2, -0.85, t));
+    depth *= 1.0 - 0.30 * exp(-pow((t + 0.05) * 2.6, 2.0));
+    float pit = depth * (1.0 - smoothstep(0.58, 1.0, r));
+    pit *= 1.0 + 0.10 * sin(u * 120.0) * (1.0 - smoothstep(0.55, 0.85, r));
+    float rim = 0.26 * stamp.w * exp(-pow((r - 1.24) / 0.17, 2.0));
+    return rim - pit;
+}
+void ApplySnowFootprints(float3 worldPosition, float pixelFootprint, inout float3 normal, inout float3 albedo)
+{
+    const float fade = saturate(1.0 - pixelFootprint * 6.5);
+    const uint count = (uint)snowFootprintCount.x;
+    if (fade <= 0.0 || count == 0u) return;
+    const float e = clamp(pixelFootprint * 0.6, 0.004, 0.03);
+    const float2 p = worldPosition.xz;
+    float h0 = 0.0, hx = 0.0, hz = 0.0;
+    [loop] for (uint i = 0u; i < count; ++i)
+    {
+        float4 stamp = snowFootprints[i];
+        float2 d = p - stamp.xy;
+        if (stamp.w <= 0.0 || dot(d, d) > 0.09) continue;
+        h0 += SnowFootprintHeight(p, stamp);
+        hx += SnowFootprintHeight(p + float2(e, 0.0), stamp);
+        hz += SnowFootprintHeight(p + float2(0.0, e), stamp);
+    }
+    h0 = max(h0, -0.22);
+    float2 gradient = float2(hx - h0, hz - h0) / e;
+    normal = normalize(normal + float3(-gradient.x, 0.0, -gradient.y) * (2.4 * fade));
+    float pitted = saturate(-h0 * 16.0) * fade;
+    // Compressed snow is denser and bluer; the pit floor sits in its own shadow.
+    albedo *= lerp(float3(1.0, 1.0, 1.0), float3(0.84, 0.90, 1.0), pitted);
+    albedo *= 1.0 - 0.34 * saturate(-h0 / 0.05) * fade;
+}
+)VFOOT"

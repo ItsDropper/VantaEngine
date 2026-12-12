@@ -31,7 +31,10 @@ cbuffer SceneConstants : register(b0)
     float4 pointLightParameters;
     float4 diffuseIrradianceSH[9];
     float4 specularPrefilterSH[45];
+    float4 snowFootprintCount;
+    float4 snowFootprints[64];
 };
+)VANTA0" VANTA_SNOW_FOOTPRINT_HLSL R"VANTA0(
 Texture2DArray<float> shadowMap : register(t2);
 Texture2DArray modelAlbedoTexture : register(t7);
 Texture2DArray modelNormalTexture : register(t8);
@@ -404,6 +407,7 @@ float4 PSMain(PSInput input, bool isFrontFace : SV_IsFrontFace) : SV_TARGET
         const float2 snowWind = environmentWind.w > 0.5
             ? normalize(environmentWind.xy) : normalize(float2(0.914, 0.406));
         ShadeSnowSurface(input.worldPosition, snowFootprint, snowWind, n, albedo);
+        ApplySnowFootprints(input.worldPosition, snowFootprint, n, albedo);
         h = normalize(v + l);
     }
 
@@ -1013,7 +1017,7 @@ bool D3D12Renderer::CreatePipeline()
     pso.SampleDesc.Count = 1;
     D3D12_RANGE noRead{0, 0};
     for (UINT i = 0; i < kFrameCount; ++i) {
-        if (!CreateUploadBuffer(m_device.Get(), 2304, m_constantBuffers[i]) ||
+        if (!CreateUploadBuffer(m_device.Get(), 3328, m_constantBuffers[i]) ||
             FAILED(m_constantBuffers[i]->Map(0, &noRead, &m_mappedConstants[i]))) {
             LogError("Direct3D 12: per-frame scene constant buffer allocation failed.");
             return false;

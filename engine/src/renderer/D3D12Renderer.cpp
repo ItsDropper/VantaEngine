@@ -99,8 +99,10 @@ struct SceneConstants
     float pointLightParameters[4];
     float diffuseIrradianceSH[9][4];
     float specularPrefilterSH[45][4];
+    float snowFootprintCount[4];
+    float snowFootprints[64][4];
 };
-static_assert(sizeof(SceneConstants) == 1520);
+static_assert(sizeof(SceneConstants) == 2560);
 
 struct TemporalConstants
 {
@@ -214,12 +216,12 @@ constexpr UINT kShadowResolution = 2048;
 // cascade. The slots used to start at 512, inside the (larger) scene constants, so every frame the
 // cascade matrices and the elapsed time overwrote SH lighting coefficients and the buffer itself was
 // allocated smaller than the struct written into it.
-constexpr UINT64 kShadowConstantOffset = 1536;
+constexpr UINT64 kShadowConstantOffset = 2560;
 constexpr UINT64 kShadowConstantStride = 256;
 constexpr UINT64 kSceneConstantBufferBytes = kShadowConstantOffset + 3U * kShadowConstantStride;
 static_assert(kShadowConstantOffset % 256U == 0U);
 static_assert(kShadowConstantOffset >= sizeof(SceneConstants));
-static_assert(kSceneConstantBufferBytes == 2304U, "update the constant buffer allocation in D3D12Pipelines.cpp");
+static_assert(kSceneConstantBufferBytes == 3328U, "update the constant buffer allocation in D3D12Pipelines.cpp");
 
 constexpr char kGpuCullShader[] = R"(
 cbuffer CullConstants : register(b0)
@@ -2177,6 +2179,17 @@ void D3D12Renderer::RenderInternal(float elapsedSeconds, float cameraX, float ca
         ? m_cachedEnvironmentLighting : m_emptyEnvironmentLighting;
     std::memcpy(constants.diffuseIrradianceSH, environmentLighting.diffuse.data(), sizeof(constants.diffuseIrradianceSH));
     std::memcpy(constants.specularPrefilterSH, environmentLighting.specular.data(), sizeof(constants.specularPrefilterSH));
+    if (submittedScene != nullptr) {
+        const auto& view = submittedScene->view;
+        const std::uint32_t count = std::min(view.snowFootprintCount, renderer::MaximumSnowFootprintsPerFrame);
+        constants.snowFootprintCount[0] = static_cast<float>(count);
+        for (std::uint32_t i = 0U; i < count; ++i) {
+            constants.snowFootprints[i][0] = view.snowFootprints[i].x;
+            constants.snowFootprints[i][1] = view.snowFootprints[i].z;
+            constants.snowFootprints[i][2] = view.snowFootprints[i].yaw;
+            constants.snowFootprints[i][3] = view.snowFootprints[i].depth;
+        }
+    }
     const float cameraDeltaX = cameraX - m_previousCameraX;
     const float cameraDeltaY = cameraY - m_previousCameraY;
     const float cameraDeltaZ = cameraZ - m_previousCameraZ;

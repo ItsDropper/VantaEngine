@@ -70,7 +70,7 @@ int RunCameraLoop(Window& window, Renderer& renderer, const bool benchmarkMode)
             {
                 pendingMouseYaw += static_cast<double>(input.MouseDeltaX()) * mouseSensitivity;
                 pendingMousePitch -= static_cast<double>(input.MouseDeltaY()) * mouseSensitivity;
-        }
+            }
             else
             {
                 pendingMouseYaw = 0.0;
@@ -101,7 +101,7 @@ int RunCameraLoop(Window& window, Renderer& renderer, const bool benchmarkMode)
             if (simulation.droppedSeconds > 0.0)
                 LogInfo("Simulation fell behind; excess whole steps were dropped to preserve frame responsiveness.");
             interpolationAlpha = static_cast<float>(simulation.interpolationAlpha);
-            }
+        }
 
         const int width = window.Width();
         const int height = window.Height();

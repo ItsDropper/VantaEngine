@@ -161,6 +161,10 @@ The math layer is header-only and has no Windows or graphics API dependencies.
 - Perspective is left-handed and maps normalized depth to Direct3D's [0, 1] range.
 - Matrix composition T * R * S * point applies scale, then rotation, then translation.
 
+## Rendering baseline
+
+See [the rendering baseline protocol](docs/RENDERING_BASELINE.md) for the fixed scene, camera, capture settings, measurement rules and current instrumentation gaps.
+
 ## Requirements
 
 - Windows 10/11 x64

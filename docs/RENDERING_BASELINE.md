@@ -86,3 +86,29 @@ Change one major rendering variable per commit. Keep the baseline artifacts and 
 - The current runtime's animated scene elements mean that fixed camera and fixed seed do not make every pixel temporally identical. A future benchmark mode should freeze simulation time and define an explicit frame boundary before claiming deterministic image regression tests.
 
 These are explicit follow-up items. Until they are implemented and tested on Windows hardware, this protocol is a disciplined manual baseline, not a fully automated benchmark harness.
+
+
+## Local capture runner
+
+The script at scripts/benchmark/Invoke-RenderingBaseline.ps1 automates local runs and collects a basic artifact bundle. Run it from Windows PowerShell 5.1 on the machine being measured:
+
+~~~powershell
+.\scripts\benchmark\Invoke-RenderingBaseline.ps1 -Executable .\build\bin\VantaEngine.exe -Backend both -WarmupSeconds 60 -MeasureSeconds 60 -Runs 3 -OutputDirectory .\artifacts\rendering-baseline
+~~~
+
+The runner launches each backend separately, leaves the default camera untouched, captures the client window as PNG after warm-up, samples process CPU and memory once per second, and writes baseline-report.json plus stdout/stderr logs. It records the executable SHA-256, OS/build, CPU, visible display adapters and driver versions. The actual captured window dimensions are included in each run.
+
+Keep the application window unobstructed and do not interact with it during a run. The runner closes the application after each measurement. It does not change display resolution, VSync, power settings, graphics settings or the engine camera. Configure those manually and record deviations before comparing runs.
+
+### Runner limitations
+
+This is an artifact collector, not yet a complete performance benchmark:
+
+- It does not collect PresentMon frame-time distributions or 1% lows.
+- It does not collect GPU utilization, clocks, power or dedicated-memory usage.
+- It does not claim that the startup camera is temporally deterministic; wind, foliage and other time-driven effects continue to animate.
+- D3D12 per-pass timestamps remain in the captured engine log and are not yet normalized into the JSON report.
+- D3D11 still has no GPU timestamp profiler, so its GPU pass timings are absent.
+- The script has not been executed on Windows in this change. Validate it on the target PC before treating its artifacts as a trusted baseline.
+
+The JSON uses null for unavailable GPU frame-time data. Never replace missing measurements with estimates or infer GPU time from process CPU utilization.

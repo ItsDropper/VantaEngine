@@ -189,6 +189,10 @@ Other commands:
 
 The clean option removes only generated output in build/.
 
+## Rendering baseline
+
+See [the rendering baseline protocol](docs/RENDERING_BASELINE.md) for the fixed scene, camera, capture settings, measurement rules and current instrumentation gaps.
+
 ## Tests, performance diagnostics, and CI
 
 CTest runs without creating a window or requiring a GPU. It covers frame-time clamping, fixed-step simulation accumulation and overload handling, keyboard/mouse input transitions and focus-loss recovery, collider lifecycle, filtered overlap and raycast edge cases, scene hierarchy/reparenting and transform propagation, camera movement, math, model import and asset-cache lifecycle/validation, deterministic procedural-world invariants, and the adaptive world-detail controller. The adaptive controller has deterministic timing-input tests for overload response, recovery, invalid samples, and its quality bounds.

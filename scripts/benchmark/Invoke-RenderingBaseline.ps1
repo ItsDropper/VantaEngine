@@ -26,8 +26,11 @@ using System.Runtime.InteropServices;
 namespace VantaBaseline {
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINT { public int X, Y; }
     public static class NativeMethods {
-        [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+        [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT rect);
+        [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT point);
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
     }
 }
@@ -50,8 +53,14 @@ function Save-WindowPng([System.Diagnostics.Process]$Process, [string]$Path) {
     [void][VantaBaseline.NativeMethods]::SetForegroundWindow($handle)
     Start-Sleep -Seconds 2
     $rect = New-Object VantaBaseline.RECT
-    if (-not [VantaBaseline.NativeMethods]::GetWindowRect($handle, [ref]$rect)) {
-        throw "GetWindowRect failed for process $($Process.Id)."
+    if (-not [VantaBaseline.NativeMethods]::GetClientRect($handle, [ref]$rect)) {
+        throw "GetClientRect failed for process $($Process.Id)."
+    }
+    $origin = New-Object VantaBaseline.POINT
+    $origin.X = $rect.Left
+    $origin.Y = $rect.Top
+    if (-not [VantaBaseline.NativeMethods]::ClientToScreen($handle, [ref]$origin)) {
+        throw "ClientToScreen failed for process $($Process.Id)."
     }
     $width = $rect.Right - $rect.Left
     $height = $rect.Bottom - $rect.Top
@@ -59,7 +68,7 @@ function Save-WindowPng([System.Diagnostics.Process]$Process, [string]$Path) {
     $bitmap = New-Object System.Drawing.Bitmap($width, $height)
     $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
     try {
-        $graphics.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bitmap.Size)
+        $graphics.CopyFromScreen($origin.X, $origin.Y, 0, 0, $bitmap.Size)
         $bitmap.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
     } finally {
         $graphics.Dispose()

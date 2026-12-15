@@ -267,6 +267,9 @@ bool ConvertMaterial(const cgltf_material* source, const std::filesystem::path& 
     target = CpuMaterial{};
     if (!source)
         return true;
+    // Material names carry semantics for importers' consumers (foliage, snow, ice).
+    if (source->name)
+        target.name = source->name;
     if (source->has_pbr_metallic_roughness)
     {
         const auto& pbr = source->pbr_metallic_roughness;

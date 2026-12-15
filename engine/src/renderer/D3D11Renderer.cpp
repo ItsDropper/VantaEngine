@@ -1,4 +1,7 @@
 #include "vanta/renderer/D3D11Renderer.hpp"
+#include "vanta/renderer/WindingConvention.hpp"
+#include "SkyCloudsHlsl.hpp"
+#include "SnowSurfaceHlsl.hpp"
 #include "vanta/renderer/EnvironmentLighting.hpp"
 #include "vanta/renderer/SceneGeometry.hpp"
 
@@ -58,6 +61,8 @@ struct TemporalConstants
     UINT historyValid = 0;
     float padding[3]{};
     float postProcessParameters[4]{};
+    float gradeParameters[4]{};
+    float gradeSeed[4]{};
 };
 
 struct SkyConstants
@@ -66,8 +71,12 @@ struct SkyConstants
     float zenithColor[4];
     float sunColor[4];
     float sunParameters[4];
+    float rayForward[4];
+    float rayRight[4];
+    float rayUp[4];
+    float sunWorld[4];
 };
-static_assert(sizeof(SkyConstants) == 64);
+static_assert(sizeof(SkyConstants) == 128);
 
 struct SceneConstants
 {
@@ -138,13 +147,14 @@ constexpr unsigned short kCubeIndices[] = {
     16,17,18,16,18,19, 20,21,22,20,22,23
 };
 
-constexpr char kShaderSource[] = R"(
+constexpr char kShaderSource[] = VANTA_SNOW_SURFACE_HLSL R"(
 cbuffer SceneConstants : register(b0)
 {
     float4x4 worldViewProjection;
     float4x4 world;
     uint useTexture;
-    float3 padding;
+    float snowSurface;
+    float2 padding;
     float3 cameraPosition;
     float fogDensity;
     float3 sunDirection;
@@ -300,22 +310,26 @@ float3 ACESFilm(float3 x)
 }
 float CalculateShadow(float3 worldPosition, float3 normal, float3 lightDirection)
 {
-    float cameraDistance = distance(cameraPosition, worldPosition);
-    int cascadeIndex = cameraDistance < cascadeSplits.x ? 0 :
-                       (cameraDistance < cascadeSplits.y ? 1 : 2);
-    float4 shadowPosition = mul(lightViewProjection[cascadeIndex], float4(worldPosition, 1.0));
-    float3 projected = shadowPosition.xyz / max(shadowPosition.w, 0.0001);
-    float2 uv = float2(projected.x * 0.5 + 0.5, 0.5 - projected.y * 0.5);
-    if (uv.x <= 0.001 || uv.x >= 0.999 || uv.y <= 0.001 || uv.y >= 0.999 ||
-        projected.z <= 0.0 || projected.z >= 1.0) return 1.0;
-    float bias = max(0.00035 * (1.0 - dot(normal, lightDirection)), 0.00008);
-    float2 texel = 1.0 / 2048.0;
-    float visibility = 0.0;
-    [unroll] for (int y = -1; y <= 1; ++y)
-        [unroll] for (int x = -1; x <= 1; ++x)
-            visibility += shadowMap.SampleCmpLevelZero(shadowSampler,
-                float3(uv + float2(x, y) * texel, (float)cascadeIndex), projected.z - bias);
-    return visibility / 9.0;
+    const float2 texel = 1.0 / 2048.0;
+    float slope = 1.0 - saturate(dot(normal, lightDirection));
+    [unroll] for (int cascade = 0; cascade < 3; ++cascade)
+    {
+        // Offset the receiver along its normal by a few shadow texels. This removes
+        // self-shadowing at the low winter sun angle without detaching contact shadows.
+        float texelWorld = 2.0 / (max(length(lightViewProjection[cascade][0].xyz), 1.0e-6) * 2048.0);
+        float3 receiver = worldPosition + normal * texelWorld * (1.0 + 2.5 * slope);
+        float4 shadowPosition = mul(lightViewProjection[cascade], float4(receiver, 1.0));
+        float3 projected = shadowPosition.xyz / max(shadowPosition.w, 0.0001);
+        if (any(abs(projected.xy) >= 0.985) || projected.z <= 0.0 || projected.z >= 1.0) continue;
+        float2 uv = float2(projected.x * 0.5 + 0.5, 0.5 - projected.y * 0.5);
+        float visibility = 0.0;
+        [unroll] for (int y = -1; y <= 1; ++y)
+            [unroll] for (int x = -1; x <= 1; ++x)
+                visibility += shadowMap.SampleCmpLevelZero(shadowSampler,
+                    float3(uv + float2(x, y) * texel, (float)cascade), projected.z - 0.00009);
+        return visibility / 9.0;
+    }
+    return 1.0;
 }
 float HashNoise(float3 p)
 {
@@ -342,7 +356,7 @@ float ValueNoise(float3 p)
 float4 PSMain(PixelInput input, bool isFrontFace : SV_IsFrontFace) : SV_TARGET
 {
     float3 n = normalize(input.normal);
-    if (emissiveFactor.w > 0.5 && !isFrontFace) n = -n;
+    if (emissiveFactor.w > 0.5 && !isFrontFace && !(advancedMaterial.w > 0.5 && advancedMaterial.w < 1.5)) n = -n;
     if (textureFlags.x != 0)
     {
         // Derivative-built tangent frame avoids requiring imported tangents in the OBJ vertex format.
@@ -370,8 +384,17 @@ float4 PSMain(PixelInput input, bool isFrontFace : SV_IsFrontFace) : SV_TARGET
         ? saturate(metallicMapValue)
         : saturate(materialProperties.y);
     float4 sampled = useTexture != 0 ? diffuseTexture.Sample(diffuseSampler, input.uv) : float4(input.color.rgb, 1.0);
+    const float3 positionDx = ddx(input.worldPosition);
+    const float3 positionDy = ddy(input.worldPosition);
+    const float snowFootprint = sqrt(max(length(positionDx.xz) * length(positionDy.xz), 1.0e-8));
     if (advancedMaterial.w > 0.5 && advancedMaterial.w < 1.5)
-        clip(sampled.a - advancedMaterial.z);
+    {
+        // Dithered alpha test: the cutoff is jittered per pixel with interleaved gradient noise so
+        // foliage edges resolve into soft, grainy-then-temporally-smoothed coverage instead of a
+        // hard stair-stepped cut. Fully opaque and fully clear texels are unaffected.
+        const float edgeNoise = frac(52.9829189 * frac(dot(input.position.xy, float2(0.06711056, 0.00583715))));
+        clip(sampled.a - (advancedMaterial.z + (edgeNoise - 0.5) * 0.30));
+    }
     float3 albedo = max(sampled.rgb * baseColorFactor.rgb, 0.0);
     if (useTexture == 0)
     {
@@ -424,6 +447,13 @@ float4 PSMain(PixelInput input, bool isFrontFace : SV_IsFrontFace) : SV_TARGET
     }
     float nDotL = saturate(dot(n, l));
     float nDotV = max(saturate(dot(n, v)), 0.001);
+    if (snowSurface > 0.5)
+    {
+        const float2 snowWind = environmentFogColor.w > 0.5 && dot(environmentWind.xy, environmentWind.xy) > 0.0001
+            ? normalize(environmentWind.xy) : float2(0.914, 0.406);
+        ShadeSnowSurface(input.worldPosition, snowFootprint, snowWind, n, albedo);
+        h = normalize(v + l);
+    }
     float3 f0 = lerp(float3(0.04, 0.04, 0.04), albedo, metallic);
     float3 f = FresnelSchlick(saturate(dot(h, v)), f0);
     float ndf = DistributionGGX(n, h, roughness);
@@ -467,6 +497,9 @@ float4 PSMain(PixelInput input, bool isFrontFace : SV_IsFrontFace) : SV_TARGET
         (wrappedSnowDiffuse * 0.075 + snowBackScatter * 0.12) *
         snowSubsurfaceMask * lerp(0.35, 1.0, shadow);
     direct += snowTransmission;
+    if (snowSurface > 0.5)
+        direct += radiance * shadow * saturate(dot(n, l) * 4.0) *
+            SnowGlint(input.worldPosition, n, h, snowFootprint) * 1.6;
     float ambientOcclusionSample = textureFlags.w != 0
         ? saturate(ambientOcclusionTexture.Sample(diffuseSampler, input.uv).r) : 1.0;
     float ambientOcclusion = lerp(1.0, ambientOcclusionSample, saturate(advancedMaterial.y));
@@ -520,7 +553,25 @@ cbuffer TemporalConstants : register(b0)
     uint historyValid;
     float3 temporalPadding;
     float4 postProcessParameters;
+    float4 gradeParameters;
+    float4 gradeSeed;
 };
+float3 ApplyCameraGrade(float3 display, float2 uv, float4 grade, float seed)
+{
+    // Restrained, display-referred camera response: gentle contrast about mid grey, mild
+    // desaturation, a soft lens vignette and luminance-weighted film grain.
+    const float luma = dot(display, float3(0.2126, 0.7152, 0.0722));
+    display = lerp(luma.xxx, display, grade.y);
+    display = saturate((display - 0.5) * grade.x + 0.5);
+    const float2 centred = uv * 2.0 - 1.0;
+    const float radius = dot(centred, centred) * 0.5;
+    display *= 1.0 - grade.z * smoothstep(0.25, 1.0, radius);
+    const float2 pixel = uv * 1000.0 + seed;
+    const float noise = frac(sin(dot(pixel, float2(12.9898, 78.233))) * 43758.5453) +
+        frac(sin(dot(pixel.yx, float2(39.3468, 11.135))) * 24634.6345) - 1.0;
+    const float weight = 1.0 - 0.6 * dot(display, float3(0.3333, 0.3333, 0.3333));
+    return saturate(display + noise * grade.w * weight);
+}
 struct PostProcessOutput
 {
     float4 displayColor : SV_TARGET0;
@@ -634,7 +685,7 @@ PostProcessOutput PSMain(PixelInput input)
     }
     float3 hdr = max(temporalHdr + bloom * postProcessParameters.z, 0.0) *
         exp2(postProcessParameters.x);
-    float3 mapped = LinearToSRGB(ACESFilm(hdr));
+    float3 mapped = ApplyCameraGrade(LinearToSRGB(ACESFilm(hdr)), input.uv, gradeParameters, gradeSeed.x);
     PostProcessOutput output;
     output.displayColor = float4(mapped, 1.0);
     output.historyColor = float4(temporalHdr, 1.0);
@@ -656,6 +707,9 @@ cbuffer SceneConstants : register(b0)
     float4 materialProperties;
     float4 baseColorFactor;
     uint4 textureFlags;
+    uint4 advancedTextureFlags;
+    float4 emissiveFactor;
+    float4 advancedMaterial;
     float4x4 lightViewProjection[3];
     float4 cascadeSplits;
 };
@@ -666,13 +720,17 @@ float4 VSMain(VertexInput input) : SV_POSITION
 }
 )";
 
-constexpr char kSkyShaderSource[] = R"(
+constexpr char kSkyShaderSource[] = VANTA_SKY_CLOUDS_HLSL R"(
 cbuffer SkyConstants : register(b0)
 {
     float4 horizonColor;
     float4 zenithColor;
     float4 sunColor;
     float4 sunParameters;
+    float4 rayForward;
+    float4 rayRight;
+    float4 rayUp;
+    float4 sunWorld;
 };
 struct SkyVertexOutput
 {
@@ -691,6 +749,13 @@ float4 PSMain(SkyVertexOutput input) : SV_TARGET
 {
     float t = saturate(input.uv.y);
     float customEnvironment = step(0.5, sunParameters.w);
+    if (customEnvironment > 0.5)
+    {
+        float3 direction = normalize(rayForward.xyz + rayRight.xyz * (input.uv.x * 2.0 - 1.0) +
+            rayUp.xyz * (1.0 - input.uv.y * 2.0));
+        return float4(OvercastSky(direction, sunWorld.xyz, horizonColor.rgb,
+            zenithColor.rgb, sunColor.rgb), 1.0);
+    }
     float3 defaultZenith = float3(0.018, 0.035, 0.085);
     float3 defaultUpperSky = float3(0.055, 0.12, 0.22);
     float3 defaultHorizon = float3(0.92, 0.43, 0.22);
@@ -1449,7 +1514,8 @@ bool D3D11Renderer::CreatePipeline()
         return false;
     }
     rasterDescription.CullMode = D3D11_CULL_BACK;
-    rasterDescription.FrontCounterClockwise = TRUE;
+    rasterDescription.FrontCounterClockwise =
+        renderer::kFrontFaceIsCounterClockwiseOnScreen ? TRUE : FALSE;
     if (FAILED(m_device->CreateRasterizerState(&rasterDescription, m_singleSidedRasterizerState.GetAddressOf())))
     {
         LogError("Could not create the single-sided rasterizer state.");
@@ -1504,6 +1570,44 @@ bool D3D11Renderer::Resize(const int width, const int height)
     m_width = static_cast<UINT>(width);
     m_height = static_cast<UINT>(height);
     return CreateRenderTarget() && CreateDepthTarget() && CreateTemporalTargets();
+}
+
+bool D3D11Renderer::ReadbackPresentedFrame(std::vector<std::uint8_t>& bgra,
+    UINT& width, UINT& height, std::string& error)
+{
+    bgra.clear();
+    width = 0U;
+    height = 0U;
+    if (!m_context || !m_presentedCopy) {
+        error = "D3D11 framebuffer readback requires EnableFrameReadback before a presented frame.";
+        return false;
+    }
+    D3D11_TEXTURE2D_DESC description{};
+    m_presentedCopy->GetDesc(&description);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(m_context->Map(m_presentedCopy.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+        error = "D3D11 framebuffer readback staging texture could not be mapped.";
+        return false;
+    }
+    const std::size_t stride = static_cast<std::size_t>(description.Width) * 4U;
+    bgra.resize(stride * description.Height);
+    for (UINT row = 0U; row < description.Height; ++row) {
+        const auto* source = static_cast<const std::uint8_t*>(mapped.pData) +
+            static_cast<std::size_t>(row) * mapped.RowPitch;
+        std::uint8_t* target = bgra.data() + static_cast<std::size_t>(row) * stride;
+        // The swap chain is R8G8B8A8; this API returns BGRA like the D3D12 backend.
+        for (std::size_t offset = 0; offset < stride; offset += 4U) {
+            target[offset] = source[offset + 2U];
+            target[offset + 1U] = source[offset + 1U];
+            target[offset + 2U] = source[offset];
+            target[offset + 3U] = source[offset + 3U];
+        }
+    }
+    m_context->Unmap(m_presentedCopy.Get(), 0);
+    width = description.Width;
+    height = description.Height;
+    error.clear();
+    return true;
 }
 
 bool D3D11Renderer::Render(const renderer::SceneFrame& submittedScene)
@@ -1593,6 +1697,13 @@ void D3D11Renderer::Render(const float elapsedSeconds, const float cameraX, cons
         skyConstants.sunParameters[1] = 0.5F - 0.5F * sunNdcY;
         skyConstants.sunParameters[2] = std::clamp((sunDirection.y + 0.04F) / 0.42F, 0.0F, 1.0F);
         skyConstants.sunParameters[3] = 1.0F;
+        const auto store = [](float (&target)[4], const Vec3 value) {
+            target[0] = value.x; target[1] = value.y; target[2] = value.z; target[3] = 0.0F;
+        };
+        store(skyConstants.rayForward, skyForward);
+        store(skyConstants.rayRight, skyRight * (tanHalfFov * skyAspect));
+        store(skyConstants.rayUp, skyUp * tanHalfFov);
+        store(skyConstants.sunWorld, sunDirection);
     }
     D3D11_MAPPED_SUBRESOURCE skyMapped{};
     if (FAILED(m_context->Map(m_skyConstantsBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &skyMapped))) {
@@ -1639,27 +1750,55 @@ void D3D11Renderer::Render(const float elapsedSeconds, const float cameraX, cons
     projection.At(1, 2) -= 2.0F * jitterY / static_cast<float>(m_height);
     const Mat4 currentViewProjection = projection * view;
 
-    // Three camera-relative shadow cascades keep nearby contact shadows sharp while
-    // retaining useful coverage for the valley. The split distances match the shader.
-    const float cascadeRadii[3] = {24.0F, 58.0F, 140.0F};
-    const float cascadeCenters[3] = {12.0F, 40.0F, 95.0F};
+    // Three stable shadow cascades. Each is a sphere enclosing a slice of the view
+    // frustum, so its extent does not change as the camera turns, and its center is
+    // snapped to whole shadow texels so edges do not shimmer while moving. The pixel
+    // shader picks the finest cascade that contains the receiver.
+    constexpr float cascadeSliceFar[3] = {16.0F, 48.0F, 150.0F};
+    constexpr float shadowResolution = 2048.0F;
+    constexpr float lightDistance = 400.0F;
+    constexpr float lightDepthRange = 800.0F;
+    const float tanHalfVertical =
+        submittedScene != nullptr && submittedScene->view.projection.At(1, 1) > 0.0F
+            ? 1.0F / submittedScene->view.projection.At(1, 1)
+            : std::tan(math::DegreesToRadians(30.0F));
+    const float viewAspect = static_cast<float>(m_width) / static_cast<float>(m_height);
+    const float cornerSlopeSquared =
+        tanHalfVertical * tanHalfVertical * (1.0F + viewAspect * viewAspect);
+    const auto environmentSun = submittedScene != nullptr && submittedScene->view.environment.enabled
+        ? submittedScene->view.environment.sunDirection.Normalized()
+        : std::optional<Vec3>{};
+    const Vec3 toSun = environmentSun ? *environmentSun
+        : Vec3{30.0F, 65.0F, -40.0F}.Normalized().value_or(Vec3{0.0F, 1.0F, 0.0F});
+    const Mat4 lightOrientation = Mat4::LookAtLH(toSun, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F})
+        .value_or(Mat4::Identity());
     Mat4 lightViewProjections[3]{};
+    float sliceNear = 0.0F;
     for (int cascade = 0; cascade < 3; ++cascade) {
-        const Vec3 center = cameraPosition + cameraForward * cascadeCenters[cascade];
-        const auto environmentSun = submittedScene != nullptr && submittedScene->view.environment.enabled
-            ? submittedScene->view.environment.sunDirection.Normalized()
-            : std::optional<Vec3>{};
-        const Vec3 lightOffset = environmentSun
-            ? *environmentSun * 100.0F : Vec3{30.0F, 65.0F, -40.0F};
-        const Mat4 lightView = Mat4::LookAtLH(center + lightOffset, center, {0.0F, 1.0F, 0.0F})
-            .value_or(Mat4::Identity());
+        const float sliceFar = cascadeSliceFar[cascade];
+        const float centerDistance = std::min(sliceFar,
+            0.5F * (sliceNear + sliceFar) * (1.0F + cornerSlopeSquared));
+        const float farOffset = sliceFar - centerDistance;
+        const float radius = std::ceil(std::sqrt(
+            farOffset * farOffset + sliceFar * sliceFar * cornerSlopeSquared));
+        const Vec3 center = cameraPosition + cameraForward * centerDistance;
+        const Mat4 lightView =
+            Mat4::LookAtLH(center + toSun * lightDistance, center, {0.0F, 1.0F, 0.0F})
+                .value_or(Mat4::Identity());
+        const float texel = 2.0F * radius / shadowResolution;
+        const auto centerInLight = lightOrientation.Transform({center.x, center.y, center.z, 1.0F});
         Mat4 lightProjection{};
-        lightProjection.At(0, 0) = 2.0F / cascadeRadii[cascade];
-        lightProjection.At(1, 1) = 2.0F / cascadeRadii[cascade];
-        lightProjection.At(2, 2) = 1.0F / 320.0F;
-        lightProjection.At(2, 3) = -0.1F / 320.0F;
+        lightProjection.At(0, 0) = 1.0F / radius;
+        lightProjection.At(1, 1) = 1.0F / radius;
+        lightProjection.At(0, 3) =
+            (centerInLight.x - std::floor(centerInLight.x / texel) * texel) / radius;
+        lightProjection.At(1, 3) =
+            (centerInLight.y - std::floor(centerInLight.y / texel) * texel) / radius;
+        lightProjection.At(2, 2) = 1.0F / lightDepthRange;
+        lightProjection.At(2, 3) = -0.1F / lightDepthRange;
         lightProjection.At(3, 3) = 1.0F;
         lightViewProjections[cascade] = lightProjection * lightView;
+        sliceNear = sliceFar;
     }
 
     const bool hasSubmittedScene = submittedScene != nullptr;
@@ -2205,6 +2344,7 @@ void D3D11Renderer::Render(const float elapsedSeconds, const float cameraX, cons
                 }
             }
             constants.materialProperties[0] = draw.material.roughness;
+            constants.padding[0] = draw.material.snowSurface ? 1.0F : 0.0F;
             constants.materialProperties[1] = draw.material.metallic;
             constants.emissiveFactor[0] = draw.material.emissive.x;
             constants.emissiveFactor[1] = draw.material.emissive.y;
@@ -2214,11 +2354,13 @@ void D3D11Renderer::Render(const float elapsedSeconds, const float cameraX, cons
             constants.advancedMaterial[1] = draw.material.occlusionStrength;
             constants.advancedMaterial[2] = draw.material.alphaCutoff;
             constants.advancedMaterial[3] = static_cast<float>(draw.material.alphaMode);
-            // Submitted vertex colors already carry the material base color.
-            // Multiplying it again here would square the tint whenever an albedo map exists.
-            constants.baseColorFactor[0] = 1.0F;
-            constants.baseColorFactor[1] = 1.0F;
-            constants.baseColorFactor[2] = 1.0F;
+            // Untextured surfaces take the base color from the packed vertex color. With an
+            // albedo map the shader samples the map instead, so the tint is applied here
+            // (matching the Direct3D 12 path, which multiplies vertex color by the map).
+            const bool hasAlbedoMap = !draw.material.baseColorTexture.empty();
+            constants.baseColorFactor[0] = hasAlbedoMap ? draw.material.baseColor.x : 1.0F;
+            constants.baseColorFactor[1] = hasAlbedoMap ? draw.material.baseColor.y : 1.0F;
+            constants.baseColorFactor[2] = hasAlbedoMap ? draw.material.baseColor.z : 1.0F;
             constants.baseColorFactor[3] = 1.0F;
             for (std::size_t flag = 0; flag < std::size(material.textureFlags); ++flag)
                 constants.textureFlags[flag] = material.textureFlags[flag];
@@ -2307,6 +2449,11 @@ void D3D11Renderer::Render(const float elapsedSeconds, const float cameraX, cons
     temporalConstants.postProcessParameters[1] = postProcess.ambientOcclusionStrength;
     temporalConstants.postProcessParameters[2] = postProcess.bloomIntensity;
     temporalConstants.postProcessParameters[3] = postProcess.bloomThreshold;
+    temporalConstants.gradeParameters[0] = postProcess.contrast;
+    temporalConstants.gradeParameters[1] = postProcess.saturation;
+    temporalConstants.gradeParameters[2] = postProcess.vignette;
+    temporalConstants.gradeParameters[3] = postProcess.filmGrain;
+    temporalConstants.gradeSeed[0] = static_cast<float>((submittedScene != nullptr ? submittedScene->view.frameNumber : 0U) % 97U) * 7.31F;
     D3D11_MAPPED_SUBRESOURCE temporalMapped{};
     if (SUCCEEDED(m_context->Map(m_postProcessTemporalBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &temporalMapped))) {
         *static_cast<TemporalConstants*>(temporalMapped.pData) = temporalConstants;
@@ -2327,6 +2474,26 @@ void D3D11Renderer::Render(const float elapsedSeconds, const float cameraX, cons
     m_historyWriteIndex = 1U - writeIndex;
     ++m_frameIndex;
     m_context->OMSetDepthStencilState(m_depthState.Get(), 0);
+    if (m_retainPresentedFrame) {
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> backBuffer;
+        if (SUCCEEDED(m_swapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.GetAddressOf())))) {
+            D3D11_TEXTURE2D_DESC description{};
+            backBuffer->GetDesc(&description);
+            D3D11_TEXTURE2D_DESC existing{};
+            if (m_presentedCopy) m_presentedCopy->GetDesc(&existing);
+            if (!m_presentedCopy || existing.Width != description.Width ||
+                existing.Height != description.Height) {
+                m_presentedCopy.Reset();
+                description.Usage = D3D11_USAGE_STAGING;
+                description.BindFlags = 0;
+                description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                description.MiscFlags = 0;
+                if (FAILED(m_device->CreateTexture2D(&description, nullptr, m_presentedCopy.GetAddressOf())))
+                    LogError("Direct3D 11: frame readback staging texture allocation failed.");
+            }
+            if (m_presentedCopy) m_context->CopyResource(m_presentedCopy.Get(), backBuffer.Get());
+        }
+    }
     const HRESULT presentResult = m_swapChain->Present(0, 0);
     if (presentResult == DXGI_ERROR_DEVICE_REMOVED || presentResult == DXGI_ERROR_DEVICE_RESET) {
         m_deviceLost = true;

@@ -397,6 +397,14 @@ bool ValidateFrameView(const FrameView& view, std::string& error)
         view.postProcess.bloomIntensity < 0.0F || view.postProcess.bloomIntensity > 2.0F ||
         !std::isfinite(view.postProcess.bloomThreshold) ||
         view.postProcess.bloomThreshold < 0.1F || view.postProcess.bloomThreshold > 20.0F ||
+        !std::isfinite(view.postProcess.contrast) ||
+        view.postProcess.contrast < 0.5F || view.postProcess.contrast > 2.0F ||
+        !std::isfinite(view.postProcess.saturation) ||
+        view.postProcess.saturation < 0.0F || view.postProcess.saturation > 2.0F ||
+        !std::isfinite(view.postProcess.vignette) ||
+        view.postProcess.vignette < 0.0F || view.postProcess.vignette > 1.0F ||
+        !std::isfinite(view.postProcess.filmGrain) ||
+        view.postProcess.filmGrain < 0.0F || view.postProcess.filmGrain > 0.2F ||
         (view.environmentMap && !view.environmentMap->IsValid()) ||
         view.pointLightCount > MaximumPointLightsPerFrame)
     {

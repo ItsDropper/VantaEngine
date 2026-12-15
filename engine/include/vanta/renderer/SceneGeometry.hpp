@@ -108,6 +108,8 @@ struct SubmittedSceneGeometryCache
     // Stable unique mesh/material pairs, one per geometry batch/template.
     std::vector<std::pair<const MeshResource*, const MaterialResource*>> geometryKey;
     std::vector<SubmittedDrawRange> geometryTemplates;
+    // Geometry batch of each entry in drawKey.
+    std::vector<std::uint32_t> drawBatch;
     // Kept in the same order as geometry.materialLayers to preserve texture-array indices.
     std::vector<std::string> materialTextureKeys;
     std::uint64_t resourceRevision = 0;

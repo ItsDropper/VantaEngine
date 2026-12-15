@@ -97,6 +97,20 @@ struct PointLight final
     float intensity = 0.0F;
 };
 
+// One boot print pressed into snow. The terrain shader renders it analytically in world space, so it
+// stays razor sharp at any distance from the camera and costs no texture memory.
+inline constexpr std::uint32_t MaximumSnowFootprintsPerFrame = 64U;
+
+struct SnowFootprint final
+{
+    float x = 0.0F;
+    float z = 0.0F;
+    // Direction the boot points in, radians about +Y measured from +X toward +Z.
+    float yaw = 0.0F;
+    // Print depth in metres at the heel; <= 0 disables the slot.
+    float depth = 0.0F;
+};
+
 struct PostProcessSettings
 {
     // Exposure compensation in photographic stops (EV).
@@ -106,6 +120,12 @@ struct PostProcessSettings
     // Bloom contribution and linear HDR luminance threshold.
     float bloomIntensity = 0.45F;
     float bloomThreshold = 1.0F;
+    // Restrained camera response applied after tone mapping. Contrast pivots on mid grey; saturation
+    // 1 is neutral; vignette is the corner darkening fraction; grain is the noise amplitude.
+    float contrast = 1.06F;
+    float saturation = 0.94F;
+    float vignette = 0.16F;
+    float filmGrain = 0.010F;
 };
 
 struct FrameView
@@ -121,6 +141,8 @@ struct FrameView
     PostProcessSettings postProcess{};
     std::array<PointLight, MaximumPointLightsPerFrame> pointLights{};
     std::uint32_t pointLightCount = 0U;
+    std::array<SnowFootprint, MaximumSnowFootprintsPerFrame> snowFootprints{};
+    std::uint32_t snowFootprintCount = 0U;
 };
 
 [[nodiscard]] bool ValidateFrameView(const FrameView& view, std::string& error);

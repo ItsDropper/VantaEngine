@@ -93,10 +93,12 @@ These are explicit follow-up items. Until they are implemented and tested on Win
 The script at scripts/benchmark/Invoke-RenderingBaseline.ps1 automates local runs and collects a basic artifact bundle. Run it from Windows PowerShell 5.1 on the machine being measured:
 
 ~~~powershell
-.\scripts\benchmark\Invoke-RenderingBaseline.ps1 -Executable .\build\bin\VantaEngine.exe -Backend both -WarmupSeconds 60 -MeasureSeconds 60 -Runs 3 -OutputDirectory .\artifacts\rendering-baseline
+.\scripts\benchmark\Invoke-RenderingBaseline.ps1 -Executable .\build\bin\VantaEngine.exe -Backend both -WarmupSeconds 60 -MeasureSeconds 60 -Runs 3 -PresentMonPath C:\Tools\PresentMon.exe -OutputDirectory .\artifacts\rendering-baseline
 ~~~
 
-The runner launches each backend separately with --benchmark, which locks the startup camera and freezes simulation time. It captures the client area as PNG after warm-up, samples process CPU and memory once per second, and writes baseline-report.json plus stdout/stderr logs. It records the executable SHA-256, OS/build, CPU, visible display adapters and driver versions. The actual captured window dimensions are included in each run.
+The runner launches each backend separately with --benchmark, which locks the startup camera and freezes simulation time. It captures the client area as PNG after warm-up, samples process CPU and memory once per second, and writes baseline-report.json plus raw engine logs. It records the executable SHA-256, OS/build, CPU, visible display adapters and driver versions. The actual captured window dimensions are included in each run.
+
+PresentMon is optional and is not bundled. Supply the path to a PresentMon 2.x console executable with -PresentMonPath to capture per-frame CSV data for the engine process. The report uses MsBetweenPresents for frame-time percentiles and the slowest-one-percent FPS metric, MsBetweenAppStart for CPU frame cadence, and MsGPUTime for PresentMon's per-frame GPU timing when that column is available. The engine's own D3D12 per-pass or D3D11 whole-frame timing remains a separate measurement source.
 
 Keep the application window unobstructed and do not interact with it during a run. The runner closes the application after each measurement. It does not change display resolution, VSync, power settings, graphics settings or the engine camera. Configure those manually and record deviations before comparing runs.
 
@@ -104,7 +106,7 @@ Keep the application window unobstructed and do not interact with it during a ru
 
 This is an artifact collector, not yet a complete performance benchmark:
 
-- It does not collect PresentMon frame-time distributions or 1% lows.
+- Without -PresentMonPath, frame-time percentiles and 1% lows are null. PresentMon is an optional external tool.
 - It does not collect GPU utilization, clocks, power or dedicated-memory usage.
 - TAA history and frame-indexed projection jitter continue to evolve; screenshots are stable-view captures, not frame-exact image-regression goldens.
 - The JSON stores the latest completed GPU timing average found in each engine log, not the full time series. Raw logs remain the source of truth.

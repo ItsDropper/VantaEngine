@@ -10,13 +10,18 @@ param(
     [int]$MeasureSeconds = 60,
     [ValidateRange(1, 10)]
     [int]$Runs = 3,
-    [string]$OutputDirectory = ".\rendering-baseline"
+    [string]$OutputDirectory = ".\rendering-baseline",
+    [string]$PresentMonPath = ""
 )
 
 $ErrorActionPreference = "Stop"
 if (-not (Test-Path -LiteralPath $Executable -PathType Leaf)) { throw "Executable not found: $Executable" }
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
+if ($PresentMonPath) {
+    if (-not (Test-Path -LiteralPath $PresentMonPath -PathType Leaf)) { throw "PresentMon executable not found: $PresentMonPath" }
+    $PresentMonPath = (Resolve-Path -LiteralPath $PresentMonPath).Path
+}
 New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 
 if (-not ("VantaBaseline.NativeMethods" -as [type])) {
@@ -44,6 +49,28 @@ function Get-Median([double[]]$Values) {
     $middle = [int][Math]::Floor($sorted.Count / 2)
     if (($sorted.Count % 2) -eq 1) { return [double]$sorted[$middle] }
     return ([double]$sorted[$middle - 1] + [double]$sorted[$middle]) / 2.0
+}
+
+function Get-Percentile([double[]]$Values, [double]$Percentile) {
+    if ($Values.Count -eq 0) { return $null }
+    $sorted = @($Values | Sort-Object)
+    $index = [int][Math]::Ceiling($Percentile * $sorted.Count) - 1
+    $index = [Math]::Max(0, [Math]::Min($sorted.Count - 1, $index))
+    return [double]$sorted[$index]
+}
+
+function Get-NumericColumn($Rows, [string]$ColumnName) {
+    $values = [System.Collections.Generic.List[double]]::new()
+    foreach ($row in $Rows) {
+        $raw = $row.$ColumnName
+        $value = 0.0
+        if ($null -ne $raw -and [double]::TryParse([string]$raw,
+                [Globalization.NumberStyles]::Float,
+                [Globalization.CultureInfo]::InvariantCulture, [ref]$value) -and $value -gt 0) {
+            $values.Add($value)
+        }
+    }
+    return $values.ToArray()
 }
 
 function Save-WindowPng([System.Diagnostics.Process]$Process, [string]$Path) {
@@ -114,6 +141,17 @@ foreach ($backendName in $backends) {
             }
 
             $capture = Save-WindowPng -Process $process -Path $screenshotPath
+            $presentMonProcess = $null
+            $presentMonCsvPath = $null
+            $presentMonStdoutPath = $null
+            $presentMonStderrPath = $null
+            if ($PresentMonPath) {
+                $presentMonCsvPath = Join-Path $OutputDirectory "$stem.presentmon.csv"
+                $presentMonStdoutPath = Join-Path $OutputDirectory "$stem.presentmon.stdout.log"
+                $presentMonStderrPath = Join-Path $OutputDirectory "$stem.presentmon.stderr.log"
+                $presentMonArguments = '--process_id {0} --output_file "{1}" --timed {2} --terminate_after_timed --no_console_stats --v2_metrics' -f $process.Id, $presentMonCsvPath, $MeasureSeconds
+                $presentMonProcess = Start-Process -FilePath $PresentMonPath -ArgumentList $presentMonArguments -PassThru -WindowStyle Hidden -RedirectStandardOutput $presentMonStdoutPath -RedirectStandardError $presentMonStderrPath
+            }
             $samples = [System.Collections.Generic.List[object]]::new()
             $previousCpu = (Get-Process -Id $process.Id).CPU
             $previousTime = [DateTime]::UtcNow
@@ -135,6 +173,56 @@ foreach ($backendName in $backends) {
                 })
                 $previousCpu = $current.CPU
                 $previousTime = $now
+            }
+
+            if ($presentMonProcess -ne $null) {
+                if (-not $presentMonProcess.WaitForExit(15000)) {
+                    $presentMonProcess.Kill()
+                    throw "PresentMon did not finish its timed capture."
+                }
+                if ($presentMonProcess.ExitCode -ne 0) {
+                    throw "PresentMon exited with code $($presentMonProcess.ExitCode). See $presentMonStderrPath."
+                }
+            }
+
+            $frameTimeStats = $null
+            $cpuFrameCadence = $null
+            $presentMonGpuTiming = $null
+            if ($presentMonCsvPath -and (Test-Path -LiteralPath $presentMonCsvPath -PathType Leaf)) {
+                $frameRows = @(Import-Csv -LiteralPath $presentMonCsvPath)
+                $presentIntervals = @(Get-NumericColumn $frameRows "MsBetweenPresents")
+                if ($presentIntervals.Count -gt 0) {
+                    $slowestCount = [Math]::Max(1, [int][Math]::Ceiling($presentIntervals.Count * 0.01))
+                    $slowestIntervals = @($presentIntervals | Sort-Object -Descending | Select-Object -First $slowestCount)
+                    $slowestAverage = ($slowestIntervals | Measure-Object -Average).Average
+                    $frameTimeStats = @{
+                        sourceMetric = "MsBetweenPresents"
+                        frameCount = $presentIntervals.Count
+                        averageMs = [Math]::Round((($presentIntervals | Measure-Object -Average).Average), 4)
+                        medianMs = [Math]::Round((Get-Median $presentIntervals), 4)
+                        p95Ms = [Math]::Round((Get-Percentile $presentIntervals 0.95), 4)
+                        p99Ms = [Math]::Round((Get-Percentile $presentIntervals 0.99), 4)
+                        onePercentLowFps = [Math]::Round((1000.0 / $slowestAverage), 2)
+                    }
+                }
+                $appIntervals = @(Get-NumericColumn $frameRows "MsBetweenAppStart")
+                if ($appIntervals.Count -gt 0) {
+                    $cpuFrameCadence = @{
+                        sourceMetric = "MsBetweenAppStart"
+                        frameCount = $appIntervals.Count
+                        averageMs = [Math]::Round((($appIntervals | Measure-Object -Average).Average), 4)
+                        p95Ms = [Math]::Round((Get-Percentile $appIntervals 0.95), 4)
+                    }
+                }
+                $gpuTimes = @(Get-NumericColumn $frameRows "MsGPUTime")
+                if ($gpuTimes.Count -gt 0) {
+                    $presentMonGpuTiming = @{
+                        sourceMetric = "MsGPUTime"
+                        frameCount = $gpuTimes.Count
+                        averageMs = [Math]::Round((($gpuTimes | Measure-Object -Average).Average), 4)
+                        p95Ms = [Math]::Round((Get-Percentile $gpuTimes 0.95), 4)
+                    }
+                }
             }
 
             [void]$process.CloseMainWindow()
@@ -197,10 +285,17 @@ foreach ($backendName in $backends) {
                 averagePrivateBytes = [int64](($privateValues | Measure-Object -Average).Average)
                 samples = @($samples)
                 gpuTiming = $gpuTiming
-                frameTimePercentiles = $null
-                note = "Frame-time percentiles are not collected. GPU timing is the latest completed average window parsed from the engine log."
+                presentMonGpuTiming = $presentMonGpuTiming
+                frameTimeStats = $frameTimeStats
+                cpuFrameCadence = $cpuFrameCadence
+                presentMonCsv = if ($presentMonCsvPath) { [IO.Path]::GetFileName($presentMonCsvPath) } else { $null }
+                note = if ($PresentMonPath) { "PresentMon v2 metrics included when the CSV contains valid rows." } else { "Pass -PresentMonPath to collect frame-time percentiles and PresentMon GPU timing." }
             })
         } finally {
+            if ($presentMonProcess -ne $null) {
+                if (-not $presentMonProcess.HasExited) { $presentMonProcess.Kill(); $presentMonProcess.WaitForExit() }
+                $presentMonProcess.Dispose()
+            }
             if (-not $process.HasExited) {
                 [void]$process.CloseMainWindow()
                 if (-not $process.WaitForExit(5000)) { $process.Kill(); $process.WaitForExit() }
@@ -224,6 +319,8 @@ $report = @{
         warmupSeconds = $WarmupSeconds
         measurementSeconds = $MeasureSeconds
         runsPerBackend = $Runs
+        presentMonEnabled = [bool]$PresentMonPath
+        presentMonVersion = if ($PresentMonPath) { (Get-Item -LiteralPath $PresentMonPath).VersionInfo.FileVersion } else { $null }
     }
     system = $metadata
     runs = @($results)

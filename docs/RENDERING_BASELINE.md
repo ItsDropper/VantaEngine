@@ -8,7 +8,7 @@ This document defines the first repeatable visual/performance baseline for Vanta
 - The default camera starts at position `(3.4, 2.6, -5.5)`, yaw `-0.554` radians and pitch `-0.360` radians.
 - The executable supports D3D12 by default and `--backend=d3d11` for the compatibility backend.
 - D3D12 has timestamp queries for three shadow cascades, scene rendering, temporal resolve, post-processing and total measured GPU work. It accumulates and reports averages after completed samples.
-- D3D12 exposes `ReadbackPresentedFrame`; D3D11 currently has no equivalent public presented-frame readback or GPU timestamp profiler.
+- D3D12 exposes `ReadbackPresentedFrame`; D3D11 currently has no equivalent public presented-frame readback. Both backends now emit GPU timestamps: D3D12 per pass, D3D11 whole-frame.
 - The manual Performance Baseline GitHub workflow records build metadata and runs tests. It is not a GPU benchmark.
 
 These differences matter: do not compare a D3D12 GPU timestamp against D3D11 CPU frame cadence and call them equivalent measurements.
@@ -50,7 +50,7 @@ For each run, record:
 - CPU process utilization and total CPU utilization.
 - GPU utilization and GPU clock/power state if available.
 - Dedicated and shared GPU memory, plus system RAM.
-- D3D12 per-pass GPU timestamp averages from the engine log.
+- D3D12 per-pass GPU timestamp averages and D3D11 whole-frame GPU timestamp averages from the engine log.
 - Draw/triangle counts and Hi-Z rejection counters where emitted.
 - Any device-removal, validation, shader-compilation or resource warnings.
 
@@ -79,11 +79,11 @@ Change one major rendering variable per commit. Keep the baseline artifacts and 
 
 ## Known Phase 0 gaps
 
-- No automated deterministic camera-preset/benchmark mode in the runtime.
-- No equivalent D3D11 GPU timestamp profiler.
+- No automated benchmark frame-count/exit mode; benchmark runs are stopped by the capture runner.
+- D3D11 currently reports whole-frame GPU time only, not pass-level timings.
 - No unified machine-readable runtime benchmark report containing frame-time percentiles, system/adapter metadata and per-pass timings.
 - No automated runtime screenshot artifact in CI. The existing CI screenshot is for the editor, not the renderer.
-- The current runtime's animated scene elements mean that fixed camera and fixed seed do not make every pixel temporally identical. A future benchmark mode should freeze simulation time and define an explicit frame boundary before claiming deterministic image regression tests.
+- Benchmark mode freezes the camera and simulation clock. TAA history and its frame-indexed jitter still evolve, so a screenshot taken after a wall-clock warm-up is not yet a frame-exact deterministic image-regression capture.
 
 These are explicit follow-up items. Until they are implemented and tested on Windows hardware, this protocol is a disciplined manual baseline, not a fully automated benchmark harness.
 
@@ -96,7 +96,7 @@ The script at scripts/benchmark/Invoke-RenderingBaseline.ps1 automates local run
 .\scripts\benchmark\Invoke-RenderingBaseline.ps1 -Executable .\build\bin\VantaEngine.exe -Backend both -WarmupSeconds 60 -MeasureSeconds 60 -Runs 3 -OutputDirectory .\artifacts\rendering-baseline
 ~~~
 
-The runner launches each backend separately, leaves the default camera untouched, captures the client window as PNG after warm-up, samples process CPU and memory once per second, and writes baseline-report.json plus stdout/stderr logs. It records the executable SHA-256, OS/build, CPU, visible display adapters and driver versions. The actual captured window dimensions are included in each run.
+The runner launches each backend separately with --benchmark, which locks the startup camera and freezes simulation time. It captures the client window as PNG after warm-up, samples process CPU and memory once per second, and writes baseline-report.json plus stdout/stderr logs. It records the executable SHA-256, OS/build, CPU, visible display adapters and driver versions. The actual captured window dimensions are included in each run.
 
 Keep the application window unobstructed and do not interact with it during a run. The runner closes the application after each measurement. It does not change display resolution, VSync, power settings, graphics settings or the engine camera. Configure those manually and record deviations before comparing runs.
 
@@ -106,9 +106,9 @@ This is an artifact collector, not yet a complete performance benchmark:
 
 - It does not collect PresentMon frame-time distributions or 1% lows.
 - It does not collect GPU utilization, clocks, power or dedicated-memory usage.
-- It does not claim that the startup camera is temporally deterministic; wind, foliage and other time-driven effects continue to animate.
+- TAA history and frame-indexed projection jitter continue to evolve; screenshots are stable-view captures, not frame-exact image-regression goldens.
 - D3D12 per-pass timestamps remain in the captured engine log and are not yet normalized into the JSON report.
-- D3D11 still has no GPU timestamp profiler, so its GPU pass timings are absent.
+- D3D11 whole-frame GPU timings and D3D12 per-pass timings are preserved in raw logs but not yet normalized into JSON.
 - The script has not been executed on Windows in this change. Validate it on the target PC before treating its artifacts as a trusted baseline.
 
 The JSON uses null for unavailable GPU frame-time data. Never replace missing measurements with estimates or infer GPU time from process CPU utilization.

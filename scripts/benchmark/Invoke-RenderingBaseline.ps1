@@ -187,8 +187,9 @@ foreach ($backendName in $backends) {
                 peakWorkingSetBytes = [int64](($workingSetValues | Measure-Object -Maximum).Maximum)
                 averagePrivateBytes = [int64](($privateValues | Measure-Object -Average).Average)
                 samples = @($samples)
-                gpuFrameTime = $null
-                note = "Frame-time percentiles and D3D11 whole-frame GPU timing and D3D12 per-pass GPU timings are emitted to the raw engine logs. They are not yet normalized into the JSON report."
+                gpuTiming = $gpuTiming
+                frameTimePercentiles = $null
+                note = "Frame-time percentiles are not collected. GPU timing is the latest completed average window parsed from the engine log."
             })
         } finally {
             if (-not $process.HasExited) {

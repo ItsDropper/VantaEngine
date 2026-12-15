@@ -93,7 +93,7 @@ foreach ($backendName in $backends) {
         $stdoutPath = Join-Path $OutputDirectory "$stem.stdout.log"
         $stderrPath = Join-Path $OutputDirectory "$stem.stderr.log"
         $screenshotPath = Join-Path $OutputDirectory "$stem.png"
-        $arguments = @("--backend=$backendName")
+        $arguments = @("--backend=$backendName", "--benchmark")
         $process = Start-Process -FilePath $Executable -ArgumentList $arguments -PassThru -WindowStyle Normal -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
 
         try {
@@ -149,7 +149,7 @@ foreach ($backendName in $backends) {
                 averagePrivateBytes = [int64](($privateValues | Measure-Object -Average).Average)
                 samples = @($samples)
                 gpuFrameTime = $null
-                note = "Frame-time percentiles and D3D11 GPU pass timestamps are not collected by this runner. Preserve logs; do not infer them from process CPU or FPS."
+                note = "Frame-time percentiles and D3D11 whole-frame GPU timing and D3D12 per-pass GPU timings are emitted to the raw engine logs. They are not yet normalized into the JSON report."
             })
         } finally {
             if (-not $process.HasExited) {

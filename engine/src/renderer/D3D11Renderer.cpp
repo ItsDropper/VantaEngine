@@ -27,6 +27,21 @@ using math::Mat4;
 using math::Quaternion;
 using math::Vec3;
 
+struct D3D11GpuProfileScope final
+{
+    ID3D11DeviceContext* context = nullptr;
+    ID3D11Query* end = nullptr;
+    ID3D11Query* disjoint = nullptr;
+    ~D3D11GpuProfileScope()
+    {
+        if (context != nullptr && end != nullptr && disjoint != nullptr)
+        {
+            context->End(end);
+            context->End(disjoint);
+        }
+    }
+};
+
 bool SameD3D11EnvironmentSettings(const renderer::EnvironmentSettings& a,
                                  const renderer::EnvironmentSettings& b) noexcept
 {
@@ -805,6 +820,34 @@ bool D3D11Renderer::Initialize(const HWND window, const int width, const int hei
     m_width = static_cast<UINT>(width);
     m_height = static_cast<UINT>(height);
 
+    D3D11_QUERY_DESC timestampDescription{D3D11_QUERY_TIMESTAMP, 0};
+    D3D11_QUERY_DESC disjointDescription{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+    bool gpuProfilerReady = true;
+    for (GpuProfileFrame& frame : m_gpuProfileFrames)
+    {
+        if (FAILED(m_device->CreateQuery(&timestampDescription, frame.start.GetAddressOf())) ||
+            FAILED(m_device->CreateQuery(&timestampDescription, frame.end.GetAddressOf())) ||
+            FAILED(m_device->CreateQuery(&disjointDescription, frame.disjoint.GetAddressOf())))
+        {
+            gpuProfilerReady = false;
+            break;
+        }
+    }
+    if (!gpuProfilerReady)
+    {
+        for (GpuProfileFrame& frame : m_gpuProfileFrames)
+        {
+            frame.start.Reset();
+            frame.end.Reset();
+            frame.disjoint.Reset();
+        }
+        LogInfo("D3D11 GPU timestamp profiler unavailable; continuing without GPU timing.");
+    }
+    else
+    {
+        LogInfo("D3D11 GPU timestamp profiler enabled (whole-frame GPU time, averaged every 120 samples).");
+    }
+
     if (!CreateRenderTarget() || !CreateDepthTarget() || !CreateShadowResources() || !CreatePipeline() || !CreateTemporalTargets())
     {
         return false;
@@ -1525,6 +1568,46 @@ bool D3D11Renderer::Render(const renderer::SceneFrame& submittedScene)
     return m_lastFrameSucceeded;
 }
 
+void D3D11Renderer::ConsumeGpuProfile(const UINT frameIndex) noexcept
+{
+    GpuProfileFrame& frame = m_gpuProfileFrames[frameIndex];
+    if (!frame.pending || frame.disjoint.Get() == nullptr ||
+        frame.start.Get() == nullptr || frame.end.Get() == nullptr || m_context.Get() == nullptr)
+        return;
+
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disjoint{};
+    if (m_context->GetData(frame.disjoint.Get(), &disjoint, sizeof(disjoint),
+            D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK)
+        return;
+
+    UINT64 startTimestamp = 0;
+    UINT64 endTimestamp = 0;
+    if (m_context->GetData(frame.start.Get(), &startTimestamp, sizeof(startTimestamp),
+            D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
+        m_context->GetData(frame.end.Get(), &endTimestamp, sizeof(endTimestamp),
+            D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK)
+        return;
+
+    frame.pending = false;
+    if (disjoint.Disjoint || disjoint.Frequency == 0 || endTimestamp < startTimestamp)
+        return;
+
+    m_gpuProfileAccumulatedMs += static_cast<double>(endTimestamp - startTimestamp) *
+        1000.0 / static_cast<double>(disjoint.Frequency);
+    ++m_gpuProfileSampleCount;
+    if (m_gpuProfileSampleCount >= 120U)
+    {
+        char message[160]{};
+        std::snprintf(message, sizeof(message),
+            "D3D11 GPU ms (avg %u frames): total %.2f",
+            m_gpuProfileSampleCount,
+            m_gpuProfileAccumulatedMs / static_cast<double>(m_gpuProfileSampleCount));
+        LogInfo(message);
+        m_gpuProfileAccumulatedMs = 0.0;
+        m_gpuProfileSampleCount = 0;
+    }
+}
+
 void D3D11Renderer::Render(const float elapsedSeconds, const float cameraX, const float cameraY,
     const float cameraZ, const float cameraYaw, const float cameraPitch,
     const renderer::SceneFrame* submittedScene)
@@ -1532,6 +1615,22 @@ void D3D11Renderer::Render(const float elapsedSeconds, const float cameraX, cons
     m_lastFrameSucceeded = false;
     if (m_deviceLost || m_context.Get() == nullptr)
         return;
+    const UINT profileIndex = static_cast<UINT>(m_gpuProfileFrameNumber++ % kGpuProfileFrameCount);
+    ConsumeGpuProfile(profileIndex);
+    GpuProfileFrame& profileFrame = m_gpuProfileFrames[profileIndex];
+    const bool profileThisFrame = !profileFrame.pending &&
+        profileFrame.disjoint.Get() != nullptr && profileFrame.start.Get() != nullptr &&
+        profileFrame.end.Get() != nullptr;
+    if (profileThisFrame)
+    {
+        m_context->Begin(profileFrame.disjoint.Get());
+        m_context->End(profileFrame.start.Get());
+        profileFrame.pending = true;
+    }
+    [[maybe_unused]] const D3D11GpuProfileScope profileScope{
+        profileThisFrame ? m_context.Get() : nullptr,
+        profileThisFrame ? profileFrame.end.Get() : nullptr,
+        profileThisFrame ? profileFrame.disjoint.Get() : nullptr};
     const float adaptiveDetailScale = m_worldBudget.Update();
     constexpr float clearColor[] = {0.018F, 0.025F, 0.055F, 1.0F};
     ID3D11RenderTargetView* target = m_hdrRenderTarget.Get();

@@ -44,7 +44,7 @@ int RunCameraLoop(Window& window, Renderer& renderer, const bool benchmarkMode)
             const auto now = Clock::now();
             const double frameSeconds = std::chrono::duration<double>(now - previousFrame).count();
             previousFrame = now;
-    
+
             const InputState& input = window.Input();
             constexpr float moveSpeed = 4.5F;
             constexpr float lookSpeed = 1.65F;
@@ -58,25 +58,25 @@ int RunCameraLoop(Window& window, Renderer& renderer, const bool benchmarkMode)
             if (input.IsKeyDown('A')) right -= 1.0F;
             if (input.IsKeyDown('E')) vertical += 1.0F;
             if (input.IsKeyDown('Q')) vertical -= 1.0F;
-    
+
             float yawInput = 0.0F;
             float pitchInput = 0.0F;
             if (input.IsKeyDown(VK_LEFT)) yawInput -= lookSpeed;
             if (input.IsKeyDown(VK_RIGHT)) yawInput += lookSpeed;
             if (input.IsKeyDown(VK_UP)) pitchInput += lookSpeed;
             if (input.IsKeyDown(VK_DOWN)) pitchInput -= lookSpeed;
-    
+
             if (input.IsMouseButtonDown(1))
             {
                 pendingMouseYaw += static_cast<double>(input.MouseDeltaX()) * mouseSensitivity;
                 pendingMousePitch -= static_cast<double>(input.MouseDeltaY()) * mouseSensitivity;
-            }
+        }
             else
             {
                 pendingMouseYaw = 0.0;
                 pendingMousePitch = 0.0;
             }
-    
+
             bool pendingMouseApplied = false;
             const FixedStepResult simulation = simulationClock.Advance(
                 frameSeconds, [&](const double stepSeconds) {
@@ -97,7 +97,7 @@ int RunCameraLoop(Window& window, Renderer& renderer, const bool benchmarkMode)
                 pendingMouseYaw = 0.0;
                 pendingMousePitch = 0.0;
             }
-    
+
             if (simulation.droppedSeconds > 0.0)
                 LogInfo("Simulation fell behind; excess whole steps were dropped to preserve frame responsiveness.");
             interpolationAlpha = static_cast<float>(simulation.interpolationAlpha);

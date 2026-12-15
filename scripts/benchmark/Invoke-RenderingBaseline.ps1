@@ -128,6 +128,45 @@ foreach ($backendName in $backends) {
                 $previousTime = $now
             }
 
+            [void]$process.CloseMainWindow()
+            if (-not $process.WaitForExit(5000)) {
+                $process.Kill()
+                $process.WaitForExit()
+            }
+            $logText = (Get-Content -LiteralPath $stdoutPath -Raw -ErrorAction SilentlyContinue) + "`n" +
+                (Get-Content -LiteralPath $stderrPath -Raw -ErrorAction SilentlyContinue)
+            $gpuTiming = $null
+            if ($backendName -eq "d3d11") {
+                $matches = [regex]::Matches($logText, 'D3D11 GPU ms \(avg (?<frames>\d+) frames\): total (?<total>[0-9]+\.[0-9]+)')
+                if ($matches.Count -gt 0) {
+                    $last = $matches[$matches.Count - 1]
+                    $gpuTiming = @{
+                        backend = "d3d11"
+                        averagingFrames = [int]$last.Groups["frames"].Value
+                        totalMs = [double]$last.Groups["total"].Value
+                        timingWindowsLogged = $matches.Count
+                    }
+                }
+            } else {
+                $pattern = 'D3D12 GPU ms \(avg (?<frames>\d+) frames\): shadow\[near (?<near>[0-9]+\.[0-9]+), mid (?<mid>[0-9]+\.[0-9]+), far (?<far>[0-9]+\.[0-9]+)\] \| scene (?<scene>[0-9]+\.[0-9]+) \| temporal (?<temporal>[0-9]+\.[0-9]+) \| post (?<post>[0-9]+\.[0-9]+) \| total (?<total>[0-9]+\.[0-9]+)'
+                $matches = [regex]::Matches($logText, $pattern)
+                if ($matches.Count -gt 0) {
+                    $last = $matches[$matches.Count - 1]
+                    $gpuTiming = @{
+                        backend = "d3d12"
+                        averagingFrames = [int]$last.Groups["frames"].Value
+                        shadowNearMs = [double]$last.Groups["near"].Value
+                        shadowMidMs = [double]$last.Groups["mid"].Value
+                        shadowFarMs = [double]$last.Groups["far"].Value
+                        sceneMs = [double]$last.Groups["scene"].Value
+                        temporalMs = [double]$last.Groups["temporal"].Value
+                        postProcessMs = [double]$last.Groups["post"].Value
+                        totalMs = [double]$last.Groups["total"].Value
+                        timingWindowsLogged = $matches.Count
+                    }
+                }
+            }
+
             $cpuValues = @($samples | ForEach-Object { [double]$_.processCpuPercent })
             $workingSetValues = @($samples | ForEach-Object { [double]$_.workingSetBytes })
             $privateValues = @($samples | ForEach-Object { [double]$_.privateBytes })

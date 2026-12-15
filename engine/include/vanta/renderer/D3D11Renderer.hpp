@@ -36,6 +36,16 @@ public:
     [[nodiscard]] bool IsDeviceLost() const noexcept { return m_deviceLost; }
 
 private:
+    static constexpr UINT kGpuProfileFrameCount = 3;
+    struct GpuProfileFrame
+    {
+        Microsoft::WRL::ComPtr<ID3D11Query> disjoint;
+        Microsoft::WRL::ComPtr<ID3D11Query> start;
+        Microsoft::WRL::ComPtr<ID3D11Query> end;
+        bool pending = false;
+    };
+    void ConsumeGpuProfile(UINT frameIndex) noexcept;
+
     struct GpuModelMaterial
     {
         Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> diffuse;
@@ -147,6 +157,10 @@ private:
     std::vector<ForestDrawChunk> m_forestChunks;
 
     renderer::AdaptiveWorldBudget m_worldBudget;
+    std::array<GpuProfileFrame, kGpuProfileFrameCount> m_gpuProfileFrames{};
+    std::uint64_t m_gpuProfileFrameNumber = 0;
+    double m_gpuProfileAccumulatedMs = 0.0;
+    UINT m_gpuProfileSampleCount = 0;
     bool m_deviceLost = false;
     bool m_lastFrameSucceeded = false;
     UINT m_width = 0;

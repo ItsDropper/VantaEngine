@@ -62,7 +62,7 @@ For each metric, retain all three run results and report the median across runs.
 
 Capture the same view at the same resolution before and after each rendering change. Save the original PNG without rescaling or recompression. Use a lossless image-difference tool for pixel comparisons, but review the images side by side as well: temporal effects, foliage animation and small camera differences can make raw pixel diffs noisy.
 
-Both backends expose presented-frame readback APIs. The local PowerShell runner currently captures the client window externally; use the renderer readback APIs when building a future in-engine capture harness. Do not claim cross-backend pixel parity until output color-space handling is verified.
+Both backends expose presented-frame readback APIs. The local PowerShell runner currently captures the client area externally; use the renderer readback APIs when building a future in-engine capture harness. Do not claim cross-backend pixel parity until output color-space handling is verified.
 
 ## Change acceptance
 
@@ -96,7 +96,7 @@ The script at scripts/benchmark/Invoke-RenderingBaseline.ps1 automates local run
 .\scripts\benchmark\Invoke-RenderingBaseline.ps1 -Executable .\build\bin\VantaEngine.exe -Backend both -WarmupSeconds 60 -MeasureSeconds 60 -Runs 3 -OutputDirectory .\artifacts\rendering-baseline
 ~~~
 
-The runner launches each backend separately with --benchmark, which locks the startup camera and freezes simulation time. It captures the client window as PNG after warm-up, samples process CPU and memory once per second, and writes baseline-report.json plus stdout/stderr logs. It records the executable SHA-256, OS/build, CPU, visible display adapters and driver versions. The actual captured window dimensions are included in each run.
+The runner launches each backend separately with --benchmark, which locks the startup camera and freezes simulation time. It captures the client area as PNG after warm-up, samples process CPU and memory once per second, and writes baseline-report.json plus stdout/stderr logs. It records the executable SHA-256, OS/build, CPU, visible display adapters and driver versions. The actual captured window dimensions are included in each run.
 
 Keep the application window unobstructed and do not interact with it during a run. The runner closes the application after each measurement. It does not change display resolution, VSync, power settings, graphics settings or the engine camera. Configure those manually and record deviations before comparing runs.
 

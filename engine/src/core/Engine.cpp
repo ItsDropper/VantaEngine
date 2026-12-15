@@ -17,7 +17,7 @@ namespace vanta
 namespace
 {
 template <typename Renderer>
-int RunCameraLoop(Window& window, Renderer& renderer)
+int RunCameraLoop(Window& window, Renderer& renderer, const bool benchmarkMode)
 {
     using Clock = std::chrono::steady_clock;
     auto previousFrame = Clock::now();
@@ -28,7 +28,9 @@ int RunCameraLoop(Window& window, Renderer& renderer)
     double pendingMouseYaw = 0.0;
     double pendingMousePitch = 0.0;
 
-    LogInfo("Camera controls: W/A/S/D move, Q/E descend/ascend, arrow keys look, hold right mouse to look, Escape exits.");
+    LogInfo(benchmarkMode
+        ? "Benchmark mode: fixed startup camera and frozen simulation time; close the window to stop."
+        : "Camera controls: W/A/S/D move, Q/E descend/ascend, arrow keys look, hold right mouse to look, Escape exits.");
 
     while (window.IsOpen())
     {
@@ -36,65 +38,70 @@ int RunCameraLoop(Window& window, Renderer& renderer)
         if (!window.IsOpen())
             break;
 
-        const auto now = Clock::now();
-        const double frameSeconds = std::chrono::duration<double>(now - previousFrame).count();
-        previousFrame = now;
-
-        const InputState& input = window.Input();
-        constexpr float moveSpeed = 4.5F;
-        constexpr float lookSpeed = 1.65F;
-        constexpr double mouseSensitivity = 0.0025;
-        float forward = 0.0F;
-        float right = 0.0F;
-        float vertical = 0.0F;
-        if (input.IsKeyDown('W')) forward += 1.0F;
-        if (input.IsKeyDown('S')) forward -= 1.0F;
-        if (input.IsKeyDown('D')) right += 1.0F;
-        if (input.IsKeyDown('A')) right -= 1.0F;
-        if (input.IsKeyDown('E')) vertical += 1.0F;
-        if (input.IsKeyDown('Q')) vertical -= 1.0F;
-
-        float yawInput = 0.0F;
-        float pitchInput = 0.0F;
-        if (input.IsKeyDown(VK_LEFT)) yawInput -= lookSpeed;
-        if (input.IsKeyDown(VK_RIGHT)) yawInput += lookSpeed;
-        if (input.IsKeyDown(VK_UP)) pitchInput += lookSpeed;
-        if (input.IsKeyDown(VK_DOWN)) pitchInput -= lookSpeed;
-
-        if (input.IsMouseButtonDown(1))
+        float interpolationAlpha = 0.0F;
+        if (!benchmarkMode)
         {
-            pendingMouseYaw += static_cast<double>(input.MouseDeltaX()) * mouseSensitivity;
-            pendingMousePitch -= static_cast<double>(input.MouseDeltaY()) * mouseSensitivity;
-        }
-        else
-        {
-            pendingMouseYaw = 0.0;
-            pendingMousePitch = 0.0;
-        }
+            const auto now = Clock::now();
+            const double frameSeconds = std::chrono::duration<double>(now - previousFrame).count();
+            previousFrame = now;
 
-        bool pendingMouseApplied = false;
-        const FixedStepResult simulation = simulationClock.Advance(
-            frameSeconds, [&](const double stepSeconds) {
-                const float deltaSeconds = static_cast<float>(stepSeconds);
-                previousCamera = camera;
-                camera.Rotate(yawInput * deltaSeconds, pitchInput * deltaSeconds);
-                if (!pendingMouseApplied)
-                {
-                    camera.Rotate(static_cast<float>(pendingMouseYaw),
-                                  static_cast<float>(pendingMousePitch));
-                    pendingMouseApplied = true;
-                }
-                camera.MoveLocal(forward, right, vertical, moveSpeed, deltaSeconds);
-                elapsedSeconds += deltaSeconds;
-            });
-        if (pendingMouseApplied)
-        {
-            pendingMouseYaw = 0.0;
-            pendingMousePitch = 0.0;
-        }
+            const InputState& input = window.Input();
+            constexpr float moveSpeed = 4.5F;
+            constexpr float lookSpeed = 1.65F;
+            constexpr double mouseSensitivity = 0.0025;
+            float forward = 0.0F;
+            float right = 0.0F;
+            float vertical = 0.0F;
+            if (input.IsKeyDown('W')) forward += 1.0F;
+            if (input.IsKeyDown('S')) forward -= 1.0F;
+            if (input.IsKeyDown('D')) right += 1.0F;
+            if (input.IsKeyDown('A')) right -= 1.0F;
+            if (input.IsKeyDown('E')) vertical += 1.0F;
+            if (input.IsKeyDown('Q')) vertical -= 1.0F;
 
-        if (simulation.droppedSeconds > 0.0)
-            LogInfo("Simulation fell behind; excess whole steps were dropped to preserve frame responsiveness.");
+            float yawInput = 0.0F;
+            float pitchInput = 0.0F;
+            if (input.IsKeyDown(VK_LEFT)) yawInput -= lookSpeed;
+            if (input.IsKeyDown(VK_RIGHT)) yawInput += lookSpeed;
+            if (input.IsKeyDown(VK_UP)) pitchInput += lookSpeed;
+            if (input.IsKeyDown(VK_DOWN)) pitchInput -= lookSpeed;
+
+            if (input.IsMouseButtonDown(1))
+            {
+                pendingMouseYaw += static_cast<double>(input.MouseDeltaX()) * mouseSensitivity;
+                pendingMousePitch -= static_cast<double>(input.MouseDeltaY()) * mouseSensitivity;
+            }
+            else
+            {
+                pendingMouseYaw = 0.0;
+                pendingMousePitch = 0.0;
+            }
+
+            bool pendingMouseApplied = false;
+            const FixedStepResult simulation = simulationClock.Advance(
+                frameSeconds, [&](const double stepSeconds) {
+                    const float deltaSeconds = static_cast<float>(stepSeconds);
+                    previousCamera = camera;
+                    camera.Rotate(yawInput * deltaSeconds, pitchInput * deltaSeconds);
+                    if (!pendingMouseApplied)
+                    {
+                        camera.Rotate(static_cast<float>(pendingMouseYaw),
+                                      static_cast<float>(pendingMousePitch));
+                        pendingMouseApplied = true;
+                    }
+                    camera.MoveLocal(forward, right, vertical, moveSpeed, deltaSeconds);
+                    elapsedSeconds += deltaSeconds;
+                });
+            if (pendingMouseApplied)
+            {
+                pendingMouseYaw = 0.0;
+                pendingMousePitch = 0.0;
+            }
+
+            if (simulation.droppedSeconds > 0.0)
+                LogInfo("Simulation fell behind; excess whole steps were dropped to preserve frame responsiveness.");
+            interpolationAlpha = static_cast<float>(simulation.interpolationAlpha);
+        }
 
         const int width = window.Width();
         const int height = window.Height();
@@ -105,8 +112,8 @@ int RunCameraLoop(Window& window, Renderer& renderer)
                 LogError("Renderer resize failed; stopping the engine loop.");
                 return 1;
             }
-            const Camera renderCamera = Camera::Interpolate(
-                previousCamera, camera, static_cast<float>(simulation.interpolationAlpha));
+            const Camera renderCamera = benchmarkMode ? camera :
+                Camera::Interpolate(previousCamera, camera, interpolationAlpha);
             const math::Vec3& position = renderCamera.Position();
             renderer.Render(elapsedSeconds, position.x, position.y, position.z,
                             renderCamera.Yaw(), renderCamera.Pitch());
@@ -285,7 +292,7 @@ int RunSceneSubmissionLoop(Window& window, Renderer& renderBackend)
 
 } // namespace
 
-int Engine::Run(const bool useD3D12, const bool useSceneSubmissionSample)
+int Engine::Run(const bool useD3D12, const bool useSceneSubmissionSample, const bool benchmarkMode)
 {
     Window window;
     if (!window.Create(L"VantaEngine | Runtime Sample", 1280, 720))
@@ -304,7 +311,7 @@ int Engine::Run(const bool useD3D12, const bool useSceneSubmissionSample)
             return 1;
         }
         const int result = useSceneSubmissionSample
-            ? RunSceneSubmissionLoop(window, renderer) : RunCameraLoop(window, renderer);
+            ? RunSceneSubmissionLoop(window, renderer) : RunCameraLoop(window, renderer, benchmarkMode);
         LogInfo("Direct3D 12 backend shut down cleanly.");
         return result;
     }
@@ -322,7 +329,7 @@ int Engine::Run(const bool useD3D12, const bool useSceneSubmissionSample)
     }
 
     const int result = useSceneSubmissionSample
-        ? RunSceneSubmissionLoop(window, renderer) : RunCameraLoop(window, renderer);
+        ? RunSceneSubmissionLoop(window, renderer) : RunCameraLoop(window, renderer, benchmarkMode);
     LogInfo("Engine shut down cleanly.");
     return result;
 }

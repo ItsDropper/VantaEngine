@@ -17,7 +17,7 @@ namespace vanta
 namespace
 {
 template <typename Renderer>
-int RunCameraLoop(Window& window, Renderer& renderer)
+int RunCameraLoop(Window& window, Renderer& renderer, const bool benchmarkMode)
 {
     using Clock = std::chrono::steady_clock;
     auto previousFrame = Clock::now();
@@ -28,7 +28,9 @@ int RunCameraLoop(Window& window, Renderer& renderer)
     double pendingMouseYaw = 0.0;
     double pendingMousePitch = 0.0;
 
-    LogInfo("Camera controls: W/A/S/D move, Q/E descend/ascend, arrow keys look, hold right mouse to look, Escape exits.");
+    LogInfo(benchmarkMode
+        ? "Benchmark mode: fixed startup camera and frozen simulation time; close the window to stop."
+        : "Camera controls: W/A/S/D move, Q/E descend/ascend, arrow keys look, hold right mouse to look, Escape exits.");
 
     while (window.IsOpen())
     {
@@ -36,6 +38,9 @@ int RunCameraLoop(Window& window, Renderer& renderer)
         if (!window.IsOpen())
             break;
 
+        float interpolationAlpha = 0.0F;
+        if (!benchmarkMode)
+        {
         const auto now = Clock::now();
         const double frameSeconds = std::chrono::duration<double>(now - previousFrame).count();
         previousFrame = now;
@@ -95,6 +100,8 @@ int RunCameraLoop(Window& window, Renderer& renderer)
 
         if (simulation.droppedSeconds > 0.0)
             LogInfo("Simulation fell behind; excess whole steps were dropped to preserve frame responsiveness.");
+        interpolationAlpha = static_cast<float>(simulation.interpolationAlpha);
+        }
 
         const int width = window.Width();
         const int height = window.Height();
@@ -105,8 +112,8 @@ int RunCameraLoop(Window& window, Renderer& renderer)
                 LogError("Renderer resize failed; stopping the engine loop.");
                 return 1;
             }
-            const Camera renderCamera = Camera::Interpolate(
-                previousCamera, camera, static_cast<float>(simulation.interpolationAlpha));
+            const Camera renderCamera = benchmarkMode ? camera :
+                Camera::Interpolate(previousCamera, camera, interpolationAlpha);
             const math::Vec3& position = renderCamera.Position();
             renderer.Render(elapsedSeconds, position.x, position.y, position.z,
                             renderCamera.Yaw(), renderCamera.Pitch());
@@ -285,7 +292,7 @@ int RunSceneSubmissionLoop(Window& window, Renderer& renderBackend)
 
 } // namespace
 
-int Engine::Run(const bool useD3D12, const bool useSceneSubmissionSample)
+int Engine::Run(const bool useD3D12, const bool useSceneSubmissionSample, const bool benchmarkMode)
 {
     Window window;
     if (!window.Create(L"VantaEngine | Runtime Sample", 1280, 720))
@@ -304,7 +311,7 @@ int Engine::Run(const bool useD3D12, const bool useSceneSubmissionSample)
             return 1;
         }
         const int result = useSceneSubmissionSample
-            ? RunSceneSubmissionLoop(window, renderer) : RunCameraLoop(window, renderer);
+            ? RunSceneSubmissionLoop(window, renderer) : RunCameraLoop(window, renderer, benchmarkMode);
         LogInfo("Direct3D 12 backend shut down cleanly.");
         return result;
     }
@@ -322,7 +329,7 @@ int Engine::Run(const bool useD3D12, const bool useSceneSubmissionSample)
     }
 
     const int result = useSceneSubmissionSample
-        ? RunSceneSubmissionLoop(window, renderer) : RunCameraLoop(window, renderer);
+        ? RunSceneSubmissionLoop(window, renderer) : RunCameraLoop(window, renderer, benchmarkMode);
     LogInfo("Engine shut down cleanly.");
     return result;
 }

@@ -187,22 +187,32 @@ foreach ($backendName in $backends) {
 
             $frameTimeStats = $null
             $cpuFrameCadence = $null
+            $presentCadence = $null
             $presentMonGpuTiming = $null
             if ($presentMonCsvPath -and (Test-Path -LiteralPath $presentMonCsvPath -PathType Leaf)) {
                 $frameRows = @(Import-Csv -LiteralPath $presentMonCsvPath)
-                $presentIntervals = @(Get-NumericColumn $frameRows "MsBetweenPresents")
-                if ($presentIntervals.Count -gt 0) {
-                    $slowestCount = [Math]::Max(1, [int][Math]::Ceiling($presentIntervals.Count * 0.01))
-                    $slowestIntervals = @($presentIntervals | Sort-Object -Descending | Select-Object -First $slowestCount)
+                $displayIntervals = @(Get-NumericColumn $frameRows "MsBetweenDisplayChange")
+                if ($displayIntervals.Count -gt 0) {
+                    $slowestCount = [Math]::Max(1, [int][Math]::Ceiling($displayIntervals.Count * 0.01))
+                    $slowestIntervals = @($displayIntervals | Sort-Object -Descending | Select-Object -First $slowestCount)
                     $slowestAverage = ($slowestIntervals | Measure-Object -Average).Average
                     $frameTimeStats = @{
+                        sourceMetric = "MsBetweenDisplayChange"
+                        frameCount = $displayIntervals.Count
+                        averageMs = [Math]::Round((($displayIntervals | Measure-Object -Average).Average), 4)
+                        medianMs = [Math]::Round((Get-Median $displayIntervals), 4)
+                        p95Ms = [Math]::Round((Get-Percentile $displayIntervals 0.95), 4)
+                        p99Ms = [Math]::Round((Get-Percentile $displayIntervals 0.99), 4)
+                        onePercentLowFps = [Math]::Round((1000.0 / $slowestAverage), 2)
+                    }
+                }
+                $presentIntervals = @(Get-NumericColumn $frameRows "MsBetweenPresents")
+                if ($presentIntervals.Count -gt 0) {
+                    $presentCadence = @{
                         sourceMetric = "MsBetweenPresents"
                         frameCount = $presentIntervals.Count
                         averageMs = [Math]::Round((($presentIntervals | Measure-Object -Average).Average), 4)
-                        medianMs = [Math]::Round((Get-Median $presentIntervals), 4)
                         p95Ms = [Math]::Round((Get-Percentile $presentIntervals 0.95), 4)
-                        p99Ms = [Math]::Round((Get-Percentile $presentIntervals 0.99), 4)
-                        onePercentLowFps = [Math]::Round((1000.0 / $slowestAverage), 2)
                     }
                 }
                 $appIntervals = @(Get-NumericColumn $frameRows "MsBetweenAppStart")
@@ -287,6 +297,7 @@ foreach ($backendName in $backends) {
                 gpuTiming = $gpuTiming
                 presentMonGpuTiming = $presentMonGpuTiming
                 frameTimeStats = $frameTimeStats
+                presentCadence = $presentCadence
                 cpuFrameCadence = $cpuFrameCadence
                 presentMonCsv = if ($presentMonCsvPath) { [IO.Path]::GetFileName($presentMonCsvPath) } else { $null }
                 note = if ($PresentMonPath) { "PresentMon v2 metrics included when the CSV contains valid rows." } else { "Pass -PresentMonPath to collect frame-time percentiles and PresentMon GPU timing." }

@@ -13,10 +13,12 @@ int main(const int argc, char** argv)
 
     bool useD3D11 = false;
     bool useSceneSubmissionSample = false;
+    bool benchmarkMode = false;
     for (int index = 1; index < argc; ++index) {
         const std::string_view argument{argv[index]};
         useD3D11 = useD3D11 || argument == "--backend=d3d11";
         useSceneSubmissionSample = useSceneSubmissionSample || argument == "--scene-submission-sample";
+        benchmarkMode = benchmarkMode || argument == "--benchmark";
     }
     const bool useD3D12 = !useD3D11;
     vanta::LogInfo("VantaEngine 0.2.0");
@@ -25,5 +27,10 @@ int main(const int argc, char** argv)
     vanta::Engine engine;
     if (useSceneSubmissionSample)
         vanta::LogInfo("Sample: game-owned scene submission (meshes, materials, instances and transforms).");
-    return engine.Run(useD3D12, useSceneSubmissionSample);
+    if (benchmarkMode && useSceneSubmissionSample)
+    {
+        vanta::LogError("--benchmark cannot be combined with --scene-submission-sample.");
+        return 2;
+    }
+    return engine.Run(useD3D12, useSceneSubmissionSample, benchmarkMode);
 }

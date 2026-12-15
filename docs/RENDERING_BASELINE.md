@@ -62,7 +62,7 @@ For each metric, retain all three run results and report the median across runs.
 
 Capture the same view at the same resolution before and after each rendering change. Save the original PNG without rescaling or recompression. Use a lossless image-difference tool for pixel comparisons, but review the images side by side as well: temporal effects, foliage animation and small camera differences can make raw pixel diffs noisy.
 
-For now, D3D12 provides the renderer's presented-frame readback API. D3D11 screenshots must be captured externally from the same fixed window and labeled as external captures. Do not claim cross-backend pixel parity until equivalent capture paths and output color-space handling are verified.
+Both backends expose presented-frame readback APIs. The local PowerShell runner currently captures the client window externally; use the renderer readback APIs when building a future in-engine capture harness. Do not claim cross-backend pixel parity until output color-space handling is verified.
 
 ## Change acceptance
 
@@ -81,7 +81,7 @@ Change one major rendering variable per commit. Keep the baseline artifacts and 
 
 - No automated benchmark frame-count/exit mode; benchmark runs are stopped by the capture runner.
 - D3D11 currently reports whole-frame GPU time only, not pass-level timings.
-- No unified machine-readable runtime benchmark report containing frame-time percentiles, system/adapter metadata and per-pass timings.
+- The JSON report records system/adapter metadata and the latest GPU timing average, but it does not yet include frame-time percentiles, 1% lows, GPU utilization/clocks/power/VRAM, or the complete GPU timing time series.
 - No automated runtime screenshot artifact in CI. The existing CI screenshot is for the editor, not the renderer.
 - Benchmark mode freezes the camera and simulation clock. TAA history and its frame-indexed jitter still evolve, so a screenshot taken after a wall-clock warm-up is not yet a frame-exact deterministic image-regression capture.
 

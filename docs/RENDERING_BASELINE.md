@@ -8,7 +8,7 @@ This document defines the first repeatable visual/performance baseline for Vanta
 - The default camera starts at position `(3.4, 2.6, -5.5)`, yaw `-0.554` radians and pitch `-0.360` radians.
 - The executable supports D3D12 by default and `--backend=d3d11` for the compatibility backend.
 - D3D12 has timestamp queries for three shadow cascades, scene rendering, temporal resolve, post-processing and total measured GPU work. It accumulates and reports averages after completed samples.
-- Both D3D11 and D3D12 expose presented-frame readback APIs. Both backends now emit GPU timestamps: D3D12 per pass, D3D11 whole-frame.
+- Both D3D11 and D3D12 expose presented-frame readback APIs. Both backends emit GPU timestamps: D3D12 per pass, D3D11 whole-frame.
 - The manual Performance Baseline GitHub workflow records build metadata and runs tests. It is not a GPU benchmark.
 
 These differences matter: do not compare a D3D12 GPU timestamp against D3D11 CPU frame cadence and call them equivalent measurements.
@@ -107,8 +107,7 @@ This is an artifact collector, not yet a complete performance benchmark:
 - It does not collect PresentMon frame-time distributions or 1% lows.
 - It does not collect GPU utilization, clocks, power or dedicated-memory usage.
 - TAA history and frame-indexed projection jitter continue to evolve; screenshots are stable-view captures, not frame-exact image-regression goldens.
-- D3D12 per-pass timestamps remain in the captured engine log and are not yet normalized into the JSON report.
-- D3D11 whole-frame GPU timings and D3D12 per-pass timings are preserved in raw logs but not yet normalized into JSON.
+- The JSON stores the latest completed GPU timing average found in each engine log, not the full time series. Raw logs remain the source of truth.
 - The script has not been executed on Windows in this change. Validate it on the target PC before treating its artifacts as a trusted baseline.
 
-The JSON uses null for unavailable GPU frame-time data. Never replace missing measurements with estimates or infer GPU time from process CPU utilization.
+The JSON uses null for unavailable GPU timing or frame-time percentile data. Never replace missing measurements with estimates or infer GPU time from process CPU utilization.
